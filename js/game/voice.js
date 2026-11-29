@@ -12,6 +12,14 @@ const VOICES = {
   zeek: { pitch: 1.7, rate: 1.1 },
   mira: { pitch: 1.15, rate: 0.92 },
   momo: { pitch: 1.9, rate: 1 },
+  // 미션 2 (오로라 특급)
+  ivy: { pitch: 1.05, rate: 0.95 },
+  mia: { pitch: 1.1, rate: 0.95 },
+  max: { pitch: 0.75, rate: 0.9 },
+  han: { pitch: 0.85, rate: 0.88 },
+  leo: { pitch: 1, rate: 1.05 },
+  ruby: { pitch: 1.3, rate: 0.95 },
+  toby: { pitch: 1.6, rate: 1.08 },
 };
 
 /** 쉬운 수준(Basic·IM1)은 조금 천천히 */

@@ -113,7 +113,8 @@ export function shuffle(r, arr) {
 
 // 헷갈리는 글자(0·O·1·I)는 뺀 32글자. 7글자(35비트) 자료 + 확인 글자 1개 = 8글자 (예: K7M2-QX4P)
 const ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-const CODE_VERSION = 0;
+// 코드 맨 앞 1비트: 미션 (0 = 노바 정거장 SOS, 1 = 오로라 특급). 예전 코드는 모두 0이라 그대로 미션 1이다
+export const MISSIONS = [1, 2];
 export const MAX_PLAYERS = 4;
 export const SEED_MAX = 4096;
 
@@ -136,14 +137,15 @@ export const formatCode = (code) => {
 };
 
 /**
- * @param {{seed: number, players: {avatar: string, level: string}[]}} team
+ * @param {{seed: number, players: {avatar: string, level: string}[], mission?: number}} team
  * @returns {string} 8글자 코드 (하이픈 없음)
  */
-export function encodeTeam({ seed, players }) {
+export function encodeTeam({ seed, players, mission = 1 }) {
   const n = players.length;
   if (n < 1 || n > MAX_PLAYERS) throw new Error('플레이어는 1~4명이어야 해요.');
   if (new Set(players.map((p) => p.avatar)).size !== n) throw new Error('같은 얼굴을 두 번 고를 수 없어요.');
-  let v = CODE_VERSION;
+  if (!MISSIONS.includes(mission)) throw new Error('알 수 없는 미션이에요.');
+  let v = mission - 1;
   v = v * 4 + (n - 1);
   for (let i = 0; i < MAX_PLAYERS; i++) {
     const p = players[i];
@@ -164,7 +166,7 @@ export function encodeTeam({ seed, players }) {
 
 /**
  * 코드 → 팀. 틀린 코드는 한국어 메시지와 함께 Error
- * @returns {{seed: number, players: {avatar: string, level: string}[]}}
+ * @returns {{seed: number, players: {avatar: string, level: string}[], mission: number}}
  */
 export function decodeTeam(input) {
   const code = normalizeCode(input);
@@ -185,11 +187,11 @@ export function decodeTeam(input) {
     slots[i] = { avatar: AVATARS[a].id, level: LEVELS[l] };
   }
   const n = (v % 4) + 1;
-  const version = Math.floor(v / 4);
-  if (version !== CODE_VERSION) throw bad();
+  const mission = Math.floor(v / 4) + 1;
+  if (!MISSIONS.includes(mission)) throw bad();
   const players = slots.slice(0, n);
   if (new Set(players.map((p) => p.avatar)).size !== n) throw bad();
-  return { seed, players };
+  return { seed, players, mission };
 }
 
 /** 새 팀의 시드 */

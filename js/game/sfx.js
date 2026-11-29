@@ -116,6 +116,12 @@ export const sfx = {
     tone(1800, 0.06, { type: 'sine', vol: 0.08, at: 0.26 });
   },
   static: () => noise(0.08, 0.05),
+  /** 문 두드리는 소리 (똑) */
+  knock: () => {
+    buzz(30);
+    tone(140, 0.09, { type: 'sine', vol: 0.35, slide: -60 });
+    noise(0.04, 0.12);
+  },
 };
 
 /** 멜로디 (꽃 색 순서) */

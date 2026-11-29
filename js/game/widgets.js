@@ -264,7 +264,12 @@ function sliders(lock) {
           String(lv)
         )
       );
-    const col = h('div', { class: 'gw-eq-col' }, btns, h('span', { class: 'gw-label', lang: 'en' }, `Camera ${i + 1}`));
+    const col = h(
+      'div',
+      { class: 'gw-eq-col' },
+      btns,
+      h('span', { class: 'gw-label', lang: 'en' }, lock.labels?.[i] ?? `Camera ${i + 1}`)
+    );
     cols.push(col);
   }
   return {
@@ -315,7 +320,7 @@ function switches(lock) {
 
 const GEAR_CODE = { red: 'RE', blue: 'BL', green: 'GR' };
 /** 고르기 항목의 그림·이름 */
-function optionFace(kind, id, { pictures = true, words = true } = {}) {
+function optionFace(kind, id, { pictures = true, words = true, labels } = {}) {
   let pic = null;
   let word = '';
   if (kind === 'fruit') {
@@ -331,6 +336,11 @@ function optionFace(kind, id, { pictures = true, words = true } = {}) {
   } else if (kind === 'shape') {
     pic = shapeIcon(id, 50);
     word = SHAPES[id].en;
+  } else if (kind === 'label') {
+    // 글과 이모지로 된 보기 (미션 2: 탁자 번호 등)
+    const l = labels?.[id] ?? { en: id };
+    pic = l.emoji ? h('span', { class: 'gw-emoji' }, l.emoji) : null;
+    word = l.en;
   }
   return [pictures ? pic : null, words ? h('span', { class: 'gw-label', lang: 'en' }, word) : null];
 }
@@ -358,7 +368,7 @@ function choice(lock, multi = false) {
           for (const b of btns) b.setAttribute('aria-pressed', String(picked.includes(b.getAttribute('data-value'))));
         },
       },
-      optionFace(kind, id, { pictures: lock.pictures ?? true, words: lock.words ?? true })
+      optionFace(kind, id, { pictures: lock.pictures ?? true, words: lock.words ?? true, labels: lock.labels })
     )
   );
   return {

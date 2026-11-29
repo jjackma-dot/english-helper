@@ -1,5 +1,7 @@
-// 영어 게임 탭: 노바 정거장 SOS (1~4명, 휴대폰 1~4대가 함께하는 협동 영어 방탈출 + 범인 찾기).
-// 처음 화면 → 팀 만들기(얼굴·수준) → 팀 코드(다른 폰은 코드로 참가) → 이 폰으로 할 사람 고르기 → 게임 화면(js/game/play.js).
+// 영어 게임 탭: 미션 두 개 (1~4명, 휴대폰 1~4대가 함께하는 협동 영어 게임).
+//  · 미션 1 노바 정거장 SOS (js/game): 방탈출 + 범인 찾기, 초등 저학년부터
+//  · 미션 2 오로라 특급 미스터리 (js/game2): 야간열차 추리 + 마피아식 탐정 회의, 초등 고학년·중학생
+// 처음 화면 → 팀 만들기(얼굴·수준) → 팀 코드(다른 폰은 코드로 참가, 코드에 미션이 들어 있다) → 이 폰으로 할 사람 → 게임 화면.
 // 폰끼리는 서로 연결하지 않는다: 같은 코드로 같은 게임을 만들고, 각자 화면의 단서를 영어로 말해서 주고받는다.
 
 import { h, btn, clear, toast, segmented, shareText, copyText } from '../ui.js';
@@ -24,6 +26,10 @@ import {
 import { suspectOf, TITLE } from '../game/story.js';
 import { defs, heroArt } from '../game/art.js';
 import { newSave, openGame } from '../game/play.js';
+import { suspect2, TITLE2 } from '../game2/story.js';
+import { defs2, heroArt2 } from '../game2/art.js';
+import { newSave2, openGame2 } from '../game2/play.js';
+import { ROLES2, assignRoles2, hostPin } from '../game2/case.js';
 
 let body;
 let ctl = null; // 열려 있는 게임 화면
@@ -45,22 +51,68 @@ const face = (p) =>
 
 /* ---------- 처음 화면 ---------- */
 
-function renderHome() {
-  const save = getGameSave();
+const MISSION_NAME = { 1: TITLE.ko, 2: TITLE2.ko };
+
+/** 진행 중인 미션 이어하기 카드 */
+function continueCard(mission) {
+  const save = getGameSave(mission);
   let team = null;
   try {
     team = save ? decodeTeam(save.code) : null;
   } catch {
     team = null;
   }
-  const progress = save
-    ? save.stage === 'done'
-      ? '미션 완료!'
-      : save.stage === 'finale' || save.stage === 'finale-intro'
-        ? '마지막 방: 범인 찾기'
-        : `${Math.min(save.room, 3) + 1}번째 방 진행 중`
-    : '';
+  if (!save || !team || team.mission !== mission) return null;
+  const progress =
+    mission === 2
+      ? save.stage === 'done'
+        ? '사건 해결!'
+        : save.car >= 3
+          ? '전망칸: 마지막 회의'
+          : `${Math.min(save.car, 2) + 1}번째 칸 진행 중`
+      : save.stage === 'done'
+        ? '미션 완료!'
+        : save.stage === 'finale' || save.stage === 'finale-intro'
+          ? '마지막 방: 범인 찾기'
+          : `${Math.min(save.room, 3) + 1}번째 방 진행 중`;
+  return h(
+    'div',
+    { class: 'stack gm-continue' },
+    h(
+      'div',
+      { class: 'gm-faces' },
+      team.players.map((p, i) =>
+        save.local.includes(i) ? face(p) : h('span', { class: 'gm-face-chip off' }, avatarOf(p.avatar).emoji)
+      )
+    ),
+    h('p', { class: 'hint' }, `${progress} · 팀 코드 ${formatCode(save.code)} · 플레이 ${clockText(save.playMs)}`),
+    btn('이어하기', () => start(save), { cls: 'btn primary big', ico: 'play' })
+  );
+}
+
+function renderHome() {
   show_(
+    h(
+      'div',
+      { class: 'card gm-hero gm-mission2' },
+      h('span', { class: 'gm-newbadge' }, 'NEW'),
+      heroArt2(),
+      h('h2', { class: 'gm-hero-title' }, TITLE2.ko, h('small', { lang: 'en' }, TITLE2.en)),
+      h(
+        'p',
+        null,
+        '오로라 아래를 달리는 야간열차에서 다이아몬드가 사라졌어요! 칸마다 잠긴 문을 열고, 터널마다 비밀 증거를 찾고, ',
+        h('b', null, '탐정 회의'),
+        '에서 영어로 보고하며 용의자 6명 중 범인을 좁혀 가요.'
+      ),
+      h(
+        'p',
+        { class: 'hint' },
+        '초등 고학년·중학생 추천 · 1~4명 · 휴대폰 1~4대 · 손 미니게임 · 약 45~60분 (언제든 저장)'
+      ),
+      continueCard(2),
+      btn('새 사건 만들기', () => renderSetup(2), { cls: 'btn primary big', ico: 'plus' })
+    ),
     h(
       'div',
       { class: 'card gm-hero' },
@@ -77,41 +129,69 @@ function renderHome() {
         'p',
         { class: 'hint' },
         '1~4명 · 휴대폰 1~4대 · Basic(초1·2)부터 IM3(중·고)까지 함께 · 약 40~60분 (언제든 저장)'
-      )
+      ),
+      continueCard(1),
+      btn('새 미션 만들기', () => renderSetup(1), { cls: 'btn primary big', ico: 'plus' })
     ),
-    save && team
-      ? h(
-          'div',
-          { class: 'card stack gm-continue' },
-          h('div', { class: 'card-title' }, icon('play'), '이어하기'),
-          h(
-            'div',
-            { class: 'gm-faces' },
-            team.players.map((p, i) =>
-              save.local.includes(i) ? face(p) : h('span', { class: 'gm-face-chip off' }, avatarOf(p.avatar).emoji)
-            )
-          ),
-          h(
-            'p',
-            { class: 'hint' },
-            `${progress} · 팀 코드 ${formatCode(save.code)} · 플레이 ${clockText(save.playMs)}`
-          ),
-          btn('이어하기', () => start(save), { cls: 'btn primary big', ico: 'play' })
-        )
-      : null,
     h(
       'div',
       { class: 'card stack' },
-      btn('새 미션 만들기', () => renderSetup(), { cls: 'btn primary big', ico: 'plus' }),
       btn('팀 코드로 참가하기', () => renderJoin(), { cls: 'btn big', ico: 'zap' }),
       h(
         'p',
         { class: 'hint' },
-        '여러 대로 할 때: 한 폰에서 미션을 만들고, 나머지 폰은 그 폰에 나온 팀 코드로 참가해요.'
+        '여러 대로 할 때: 한 폰에서 미션을 만들고, 나머지 폰은 그 폰에 나온 팀 코드로 참가해요. 코드에 어떤 미션인지 들어 있어요.'
       )
     ),
+    howTo2(),
     howTo(),
     logCard()
+  );
+}
+
+function howTo2() {
+  return h(
+    'details',
+    { class: 'card gm-how' },
+    h('summary', null, '오로라 특급 — 게임 방법'),
+    h(
+      'ul',
+      { class: 'steps' },
+      h(
+        'li',
+        null,
+        h('b', null, '칸 탈출: '),
+        '화물칸 → 식당칸 → 침대칸. 단서는 무작위 손 미니게임(승차권 긁기·숫자 순서·전선·불빛 따라 하기 등)을 통과하면 열려요. 단서를 영어로 알려 주면 짝이 잠금을 풀고, 네 글자로 다음 칸 문을 열어요.'
+      ),
+      h(
+        'li',
+        null,
+        h('b', null, '터널·탐정 회의: '),
+        '칸을 나서면 터널에서 각자 비밀 증거 카드를 받아요. 회의에서 차례로 영어로 보고하고(말한 시간·핵심 낱말 확인), 듣는 사람은 자기 폰에서 핵심 낱말을 골라 수첩에 적어요. 토론한 뒤 증거로 범인이 아닌 사람을 풀어 줘요.'
+      ),
+      h(
+        'li',
+        null,
+        h('b', null, '마지막 재판: '),
+        '전망칸에서 마지막 회의 → 비밀 투표 → 범인의 반박을 증거로 꺾기 → 수석 탐정의 지목 발표 → 판결. 범인은 판마다 바뀌어요.'
+      ),
+      h('li', null, h('b', null, '힌트: '), '첫 힌트는 10초, 다음은 20초, 마지막(답)은 30초를 기다려야 열려요.'),
+      h(
+        'li',
+        null,
+        h('b', null, '방장: '),
+        '팀을 만든 폰이 방장이에요. 미니게임이 어려우면 방장에게 부탁하고, 방장이 그 폰에 방장 비밀번호를 넣어 주면 쉬운 모드가 돼요.'
+      ),
+      h(
+        'li',
+        null,
+        h('b', null, '말하기 확인: '),
+        geminiEnabled()
+          ? '이 기기에 Gemini 키가 있어, 녹음을 AI가 듣고 핵심 낱말과 내용을 확인해요. '
+          : '키가 없으면 말한 시간만 확인하고, 내용은 듣는 친구들이 확인해요. ',
+        'Gemini API는 만 18세 이상 이용 조건이라 AI 확인은 보호자 폰에서 쓰세요.'
+      )
+    )
   );
 }
 
@@ -119,7 +199,7 @@ function howTo() {
   return h(
     'details',
     { class: 'card gm-how' },
-    h('summary', null, '게임 방법 · 역할 · 수준'),
+    h('summary', null, '노바 정거장 SOS — 게임 방법 · 역할 · 수준'),
     h(
       'ul',
       { class: 'steps' },
@@ -206,7 +286,7 @@ function logCard() {
             h(
               'small',
               null,
-              `범인 ${suspectOf(x.culprit)?.ko ?? '?'} · ${clockText(x.ms || 0)} · 영어 ${x.said || 0}번`
+              `${x.mission === 2 ? '🚂' : '🚀'} 범인 ${(x.mission === 2 ? suspect2(x.culprit) : suspectOf(x.culprit))?.ko ?? '?'} · ${clockText(x.ms || 0)} · 영어 ${x.said || 0}번`
             )
           )
         )
@@ -216,7 +296,7 @@ function logCard() {
 
 /* ---------- 팀 만들기 ---------- */
 
-function renderSetup() {
+function renderSetup(mission = 1) {
   const prefs = getGamePrefs();
   // 지난번 팀(얼굴·수준)을 기억해 둔다
   let team = (prefs.team || [])
@@ -251,6 +331,7 @@ function renderSetup() {
     }
     clear(list);
     const roles = team.length ? assignRoles(team.map((p) => p.level)) : null;
+    const roles2 = team.length ? assignRoles2(team.map((p) => p.level)) : null;
     team.forEach((p, i) => {
       const a = avatarOf(p.avatar);
       list.append(
@@ -264,7 +345,9 @@ function renderSetup() {
             h(
               'span',
               { class: 'hint' },
-              `${ROLES[roles.roles[i]].emoji} ${ROLES[roles.roles[i]].name}${team.length > 1 && i === roles.buddy ? ' (힌트 담당)' : ''}`
+              mission === 2
+                ? `${ROLES2[roles2.roles[i]].emoji} ${ROLES2[roles2.roles[i]].name}`
+                : `${ROLES[roles.roles[i]].emoji} ${ROLES[roles.roles[i]].name}${team.length > 1 && i === roles.buddy ? ' (힌트 담당)' : ''}`
             )
           ),
           segmented(
@@ -285,7 +368,7 @@ function renderSetup() {
   };
 
   function create() {
-    const old = getGameSave();
+    const old = getGameSave(mission);
     if (
       old &&
       old.stage !== 'done' &&
@@ -293,7 +376,7 @@ function renderSetup() {
     )
       return;
     updateGamePrefs({ team });
-    const code = encodeTeam({ seed: newSeed(), players: team });
+    const code = encodeTeam({ seed: newSeed(), players: team, mission });
     renderCode(code, { fresh: true });
   }
 
@@ -302,13 +385,15 @@ function renderSetup() {
     h(
       'div',
       { class: 'card stack' },
-      h('div', { class: 'card-title' }, icon('plus'), '누가 함께하나요? (1~4명)'),
+      h('div', { class: 'card-title' }, icon('plus'), `${MISSION_NAME[mission]} — 누가 함께하나요? (1~4명)`),
       grid,
       list,
       h(
         'p',
         { class: 'hint' },
-        '수준에 따라 같은 문제도 영어와 생각할 거리가 달라져요. 가장 낮은 수준인 사람이 "핍의 짝꿍"이 되어 힌트를 맡아요.'
+        mission === 2
+          ? '수준에 따라 같은 문제도 영어와 생각할 거리가 달라져요. 가장 높은 수준인 사람이 수석 탐정으로 마지막 발표를 해요. 이 폰이 방장이 돼요.'
+          : '수준에 따라 같은 문제도 영어와 생각할 거리가 달라져요. 가장 낮은 수준인 사람이 "핍의 짝꿍"이 되어 힌트를 맡아요.'
       ),
       startBtn,
       btn('처음으로', () => renderHome(), { cls: 'btn ghost', ico: 'back' })
@@ -320,8 +405,10 @@ function renderSetup() {
 
 function shareCode(code) {
   const url = `${location.origin}${location.pathname}#/game?join=${code}`;
-  const text = `${TITLE.ko} 팀 코드: ${formatCode(code)}\n${url}`;
-  shareText(text, TITLE.en).then((ok) => {
+  const mission = decodeTeam(code).mission;
+  const title = mission === 2 ? TITLE2 : TITLE;
+  const text = `${title.ko} 팀 코드: ${formatCode(code)}\n${url}`;
+  shareText(text, title.en).then((ok) => {
     if (!ok)
       copyText(text).then((c) => toast(c ? '코드를 복사했어요. 카카오톡 등에 붙여 넣으세요.' : '공유하지 못했어요'));
   });
@@ -357,12 +444,15 @@ function renderCode(code, { fresh = false, joined = false, local } = {}) {
     });
     startBtn.disabled = pick.size === 0;
   };
+  const mission = team.mission;
   function go() {
     primeSpeech();
-    const old = getGameSave();
-    const save =
-      old && old.code === code && !fresh ? { ...old, local: [...pick].sort() } : newSave(code, [...pick].sort());
-    setGameSave(save);
+    const old = getGameSave(mission);
+    const local = [...pick].sort();
+    let save;
+    if (old && old.code === code && !fresh) save = { ...old, local };
+    else save = mission === 2 ? newSave2(code, local, { host: fresh && !joined }) : newSave(code, local);
+    setGameSave(save, mission);
     start(save);
   }
   draw();
@@ -371,6 +461,7 @@ function renderCode(code, { fresh = false, joined = false, local } = {}) {
       'div',
       { class: 'card stack center gm-codecard' },
       h('div', { class: 'card-title' }, icon('zap'), joined ? '팀에 참가했어요' : '팀 코드'),
+      h('p', { class: 'hint' }, `${mission === 2 ? '🚂' : '🚀'} ${MISSION_NAME[mission]}`),
       h('div', { class: 'gm-code' }, formatCode(code)),
       joined
         ? null
@@ -390,7 +481,20 @@ function renderCode(code, { fresh = false, joined = false, local } = {}) {
             { class: 'hint' },
             '다른 폰: English Helper → 게임 탭 → "팀 코드로 참가하기" → 이 코드 입력 (또는 공유한 링크 열기). 폰이 한 대면 그냥 시작하세요.'
           ),
-      h('div', { class: 'gm-faces' }, team.players.map(face))
+      h('div', { class: 'gm-faces' }, team.players.map(face)),
+      mission === 2 && fresh && !joined
+        ? h(
+            'div',
+            { class: 'gm-hostbox' },
+            h('b', null, '👑 이 폰이 방장이에요. 방장 비밀번호: '),
+            h('span', { class: 'ax-pin' }, hostPin(team.seed)),
+            h(
+              'p',
+              { class: 'hint' },
+              '다른 사람에게는 보여 주지 마세요. 누가 미니게임을 쉽게 해 달라고 부탁하면, 그 사람의 폰에 이 번호를 넣어 수락해요. (게임 메뉴에서 다시 볼 수 있어요)'
+            )
+          )
+        : null
     ),
     h(
       'div',
@@ -433,8 +537,8 @@ function renderJoin(prefill = '') {
   function check() {
     try {
       const code = normalizeCode(input.value);
-      decodeTeam(code);
-      const old = getGameSave();
+      const t = decodeTeam(code);
+      const old = getGameSave(t.mission);
       renderCode(code, { joined: true, local: old?.code === code ? old.local : undefined });
     } catch (e) {
       msg.textContent = e.message;
@@ -459,14 +563,15 @@ function renderJoin(prefill = '') {
 
 function start(save) {
   ctl?.close();
-  ctl = openGame(body.parentElement || body, save, {
+  const open = save.mission === 2 ? openGame2 : openGame;
+  ctl = open(body.parentElement || body, save, {
     onExit: () => {
       ctl = null;
       renderHome();
     },
     onNewMission: () => {
       const team = decodeTeam(save.code);
-      const code = encodeTeam({ seed: newSeed(), players: team.players });
+      const code = encodeTeam({ seed: newSeed(), players: team.players, mission: team.mission });
       renderCode(code, { fresh: true, local: save.local });
       toast('새 팀 코드예요. 다른 폰도 이 코드로 다시 참가해야 해요.', { ms: 4500 });
     },
@@ -475,7 +580,7 @@ function start(save) {
 
 export function init(root) {
   body = h('div', { class: 'stack gm-view' });
-  root.append(body, defs());
+  root.append(body, defs(), defs2());
   renderHome();
 }
 
@@ -496,5 +601,5 @@ export function hide() {
 
 /** 테스트용 */
 export function state() {
-  return { playing: Boolean(ctl), save: getGameSave() };
+  return { playing: Boolean(ctl), save: getGameSave(), save2: getGameSave(2) };
 }

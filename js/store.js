@@ -37,7 +37,8 @@ const KEYS = {
   translateHistory: 'eh.translateHistory.v1',
   levelTests: 'eh.levelTests.v1',
   azureUsage: 'eh.azureUsage.v1',
-  game: 'eh.game.v1', // 영어 게임 진행 (이 폰)
+  game: 'eh.game.v1', // 영어 게임 진행 (이 폰): 미션 1 노바 정거장
+  game2: 'eh.game2.v1', // 미션 2 오로라 특급
   gamePrefs: 'eh.gamePrefs.v1',
   gameLog: 'eh.gameLog.v1', // 끝낸 미션 기록
 };
@@ -232,16 +233,20 @@ export function saveLevelTest(result) {
 
 /* ---------- 영어 게임 (진행·설정·끝낸 기록, 이 기기에만) ---------- */
 
-export function getGameSave() {
-  const save = readJson(KEYS.game, null);
+const gameKey = (mission) => (mission === 2 ? KEYS.game2 : KEYS.game);
+
+/** @param {number} [mission] 1 노바 정거장 · 2 오로라 특급 */
+export function getGameSave(mission = 1) {
+  const save = readJson(gameKey(mission), null);
   return save && save.v === 1 && typeof save.code === 'string' ? save : null;
 }
 
-export function setGameSave(save) {
-  if (save) writeJson(KEYS.game, save);
+/** 진행 저장 (null이면 지운다). 미션은 진행의 mission(없으면 1)이나 두 번째 인자로 정한다 */
+export function setGameSave(save, mission = save?.mission ?? 1) {
+  if (save) writeJson(gameKey(mission), save);
   else {
     try {
-      localStorage.removeItem(KEYS.game);
+      localStorage.removeItem(gameKey(mission));
     } catch {
       /* 무시 */
     }

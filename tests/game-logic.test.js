@@ -51,7 +51,7 @@ function* levelCombos(n) {
 
 /* ---------- 팀 코드 ---------- */
 
-test('팀 코드는 8글자이고 풀면 같은 팀이 나온다', () => {
+test('팀 코드는 8글자이고 풀면 같은 팀·미션이 나온다', () => {
   const r = rngFor(1, 'codes');
   for (let i = 0; i < 300; i++) {
     const n = 1 + Math.floor(r() * 4);
@@ -59,12 +59,21 @@ test('팀 코드는 8글자이고 풀면 같은 팀이 나온다', () => {
     const t = {
       seed: Math.floor(r() * 4096),
       players: avatars.map((a) => ({ avatar: a.id, level: LEVELS[Math.floor(r() * 4)] })),
+      mission: 1 + (i % 2),
     };
     const code = encodeTeam(t);
     assert.match(code, /^[2-9A-HJ-NP-Z]{8}$/);
     assert.deepEqual(decodeTeam(code), t);
     assert.deepEqual(decodeTeam(formatCode(code).toLowerCase()), t, '하이픈·소문자도 받는다');
   }
+});
+
+test('미션을 적지 않은 코드(예전 코드)는 미션 1이다', () => {
+  const players = [{ avatar: 'boar', level: 'im2' }];
+  assert.equal(decodeTeam(encodeTeam({ seed: 7, players })).mission, 1);
+  assert.equal(decodeTeam(encodeTeam({ seed: 7, players, mission: 2 })).mission, 2);
+  assert.notEqual(encodeTeam({ seed: 7, players }), encodeTeam({ seed: 7, players, mission: 2 }));
+  assert.throws(() => encodeTeam({ seed: 7, players, mission: 3 }));
 });
 
 test('한 글자라도 틀린 코드는 받지 않는다', () => {
