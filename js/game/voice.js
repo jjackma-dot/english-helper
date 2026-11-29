@@ -20,6 +20,17 @@ const VOICES = {
   leo: { pitch: 1, rate: 1.05 },
   ruby: { pitch: 1.3, rate: 0.95 },
   toby: { pitch: 1.6, rate: 1.08 },
+  // 미션 3 (책 속으로)
+  quill: { pitch: 1.35, rate: 0.98 },
+  blot: { pitch: 0.5, rate: 0.85 },
+  alice: { pitch: 1.4, rate: 1 },
+  queen: { pitch: 0.9, rate: 1.05 },
+  captain: { pitch: 0.7, rate: 0.95 },
+  jim: { pitch: 1.3, rate: 1.02 },
+  giant: { pitch: 0.4, rate: 0.8 },
+  jack: { pitch: 1.35, rate: 1.02 },
+  fogg: { pitch: 0.8, rate: 0.9 },
+  pinocchio: { pitch: 1.6, rate: 1.05 },
 };
 
 /** 쉬운 수준(Basic·IM1)은 조금 천천히 */

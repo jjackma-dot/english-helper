@@ -73,7 +73,10 @@ test('미션을 적지 않은 코드(예전 코드)는 미션 1이다', () => {
   assert.equal(decodeTeam(encodeTeam({ seed: 7, players })).mission, 1);
   assert.equal(decodeTeam(encodeTeam({ seed: 7, players, mission: 2 })).mission, 2);
   assert.notEqual(encodeTeam({ seed: 7, players }), encodeTeam({ seed: 7, players, mission: 2 }));
-  assert.throws(() => encodeTeam({ seed: 7, players, mission: 3 }));
+  // 미션 3부터는 9글자 코드 (옛 앱은 8글자가 아니라며 거절한다)
+  assert.equal(encodeTeam({ seed: 7, players, mission: 3 }).length, 9);
+  assert.equal(decodeTeam(encodeTeam({ seed: 7, players, mission: 3 })).mission, 3);
+  assert.throws(() => encodeTeam({ seed: 7, players, mission: 4 }));
 });
 
 test('한 글자라도 틀린 코드는 받지 않는다', () => {

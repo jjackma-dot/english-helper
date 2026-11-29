@@ -1,8 +1,10 @@
-// 영어 게임 탭: 미션 두 개 (1~4명, 휴대폰 1~4대가 함께하는 협동 영어 게임).
+// 영어 게임 탭: 미션 세 개 (1~4명, 휴대폰 1~4대가 함께하는 협동 영어 게임).
 //  · 미션 1 노바 정거장 SOS (js/game): 방탈출 + 범인 찾기, 초등 저학년부터
 //  · 미션 2 오로라 특급 미스터리 (js/game2): 야간열차 추리 + 마피아식 탐정 회의, 초등 고학년·중학생
+//  · 미션 3 책 속으로! 사라진 결말 (js/game3): 책마다 다른 협동 파티게임, 폰끼리 실시간 연결(Supabase) 또는 한 기기
 // 처음 화면 → 팀 만들기(얼굴·수준) → 팀 코드(다른 폰은 코드로 참가, 코드에 미션이 들어 있다) → 이 폰으로 할 사람 → 게임 화면.
-// 폰끼리는 서로 연결하지 않는다: 같은 코드로 같은 게임을 만들고, 각자 화면의 단서를 영어로 말해서 주고받는다.
+// 미션 1·2는 폰끼리 연결하지 않는다: 같은 코드로 같은 게임을 만들고, 각자 화면의 단서를 영어로 말해서 주고받는다.
+// 미션 3은 방장 폰이 진행을 맡고 다른 폰은 실시간으로 같은 화면을 받는다(인터넷이 없으면 한 기기 모드).
 
 import { h, btn, clear, toast, segmented, shareText, copyText } from '../ui.js';
 import { icon } from '../icons.js';
@@ -30,6 +32,9 @@ import { suspect2, TITLE2 } from '../game2/story.js';
 import { defs2, heroArt2 } from '../game2/art.js';
 import { newSave2, openGame2 } from '../game2/play.js';
 import { ROLES2, assignRoles2, hostPin } from '../game2/case.js';
+import { TITLE3, BOOKS } from '../game3/story.js';
+import { coverArt } from '../game3/art.js';
+import { newSave3, openGame3 } from '../game3/play.js';
 
 let body;
 let ctl = null; // 열려 있는 게임 화면
@@ -51,7 +56,9 @@ const face = (p) =>
 
 /* ---------- 처음 화면 ---------- */
 
-const MISSION_NAME = { 1: TITLE.ko, 2: TITLE2.ko };
+const MISSION_NAME = { 1: TITLE.ko, 2: TITLE2.ko, 3: TITLE3.ko };
+const MISSION_ICON = { 1: '🚀', 2: '🚂', 3: '📚' };
+const MISSION_TITLE = { 1: TITLE, 2: TITLE2, 3: TITLE3 };
 
 /** 진행 중인 미션 이어하기 카드 */
 function continueCard(mission) {
@@ -63,18 +70,29 @@ function continueCard(mission) {
     team = null;
   }
   if (!save || !team || team.mission !== mission) return null;
+  const st = save.state;
   const progress =
-    mission === 2
-      ? save.stage === 'done'
-        ? '사건 해결!'
-        : save.car >= 3
-          ? '전망칸: 마지막 회의'
-          : `${Math.min(save.car, 2) + 1}번째 칸 진행 중`
-      : save.stage === 'done'
-        ? '미션 완료!'
-        : save.stage === 'finale' || save.stage === 'finale-intro'
-          ? '마지막 방: 범인 찾기'
-          : `${Math.min(save.room, 3) + 1}번째 방 진행 중`;
+    mission === 3
+      ? !save.host
+        ? '참가한 팀 (방장 폰이 진행해요)'
+        : st?.stage === 'end'
+          ? '모든 결말을 되찾았어요!'
+          : st?.stage === 'lobby' || !st
+            ? '대기실'
+            : st?.stage === 'finale'
+              ? '마지막 페이지'
+              : `${Math.min((st?.book ?? 0) + 1, 5)}번째 책 진행 중`
+      : mission === 2
+        ? save.stage === 'done'
+          ? '사건 해결!'
+          : save.car >= 3
+            ? '전망칸: 마지막 회의'
+            : `${Math.min(save.car, 2) + 1}번째 칸 진행 중`
+        : save.stage === 'done'
+          ? '미션 완료!'
+          : save.stage === 'finale' || save.stage === 'finale-intro'
+            ? '마지막 방: 범인 찾기'
+            : `${Math.min(save.room, 3) + 1}번째 방 진행 중`;
   return h(
     'div',
     { class: 'stack gm-continue' },
@@ -85,7 +103,13 @@ function continueCard(mission) {
         save.local.includes(i) ? face(p) : h('span', { class: 'gm-face-chip off' }, avatarOf(p.avatar).emoji)
       )
     ),
-    h('p', { class: 'hint' }, `${progress} · 팀 코드 ${formatCode(save.code)} · 플레이 ${clockText(save.playMs)}`),
+    h(
+      'p',
+      { class: 'hint' },
+      mission === 3
+        ? `${progress} · 팀 코드 ${formatCode(save.code)} · ${save.mode === 'solo' ? '한 기기' : '실시간 연결'}`
+        : `${progress} · 팀 코드 ${formatCode(save.code)} · 플레이 ${clockText(save.playMs)}`
+    ),
     btn('이어하기', () => start(save), { cls: 'btn primary big', ico: 'play' })
   );
 }
@@ -94,8 +118,28 @@ function renderHome() {
   show_(
     h(
       'div',
-      { class: 'card gm-hero gm-mission2' },
+      { class: 'card gm-hero gm-mission3' },
       h('span', { class: 'gm-newbadge' }, 'NEW'),
+      h('div', { class: 'bk-herocovers' }, ...BOOKS.map((_, k) => coverArt(k, { small: true }))),
+      h('h2', { class: 'gm-hero-title' }, TITLE3.ko, h('small', { lang: 'en' }, TITLE3.en)),
+      h(
+        'p',
+        null,
+        '잉크 괴물 블롯이 명작 다섯 권의 결말을 먹어 버렸어요! 책마다 ',
+        h('b', null, '다른 협동 게임'),
+        '(줄서기 · 외쳐서 배 조종 · 낱말 설명 · 그림 릴레이 · 라이어)을 영어로 풀고, 마지막엔 모두 함께 블롯의 결말을 써요.'
+      ),
+      h(
+        'p',
+        { class: 'hint' },
+        '1~4명 · 폰 여러 대가 실시간으로 함께(인터넷) 또는 한 기기 · 초1~중고 함께 · 약 55분 (언제든 저장)'
+      ),
+      continueCard(3),
+      btn('새 팀 만들기', () => renderSetup(3), { cls: 'btn primary big', ico: 'plus' })
+    ),
+    h(
+      'div',
+      { class: 'card gm-hero gm-mission2' },
       heroArt2(),
       h('h2', { class: 'gm-hero-title' }, TITLE2.ko, h('small', { lang: 'en' }, TITLE2.en)),
       h(
@@ -143,9 +187,53 @@ function renderHome() {
         '여러 대로 할 때: 한 폰에서 미션을 만들고, 나머지 폰은 그 폰에 나온 팀 코드로 참가해요. 코드에 어떤 미션인지 들어 있어요.'
       )
     ),
+    howTo3(),
     howTo2(),
     howTo(),
     logCard()
+  );
+}
+
+function howTo3() {
+  return h(
+    'details',
+    { class: 'card gm-how' },
+    h('summary', null, '책 속으로 — 게임 방법'),
+    h(
+      'ul',
+      { class: 'steps' },
+      h(
+        'li',
+        null,
+        h('b', null, '실시간 연결: '),
+        '팀을 만든 폰(방장)이 게임을 진행하고, 다른 폰은 팀 코드로 들어와 같은 화면을 받아요. 누가 "다음"을 누르면 모두 함께 넘어가요. 인터넷이 없으면 한 기기 모드로 해요.'
+      ),
+      h(
+        'li',
+        null,
+        h('b', null, '책 다섯 권: '),
+        '① 앨리스 줄서기(ito) ② 보물섬 외쳐서 배 조종(Spaceteam) ③ 잭과 콩나무 낱말 설명(Heads Up·Just One) ④ 80일간의 세계일주 그림 릴레이(Gartic Phone) ⑤ 피노키오 라이어 게임.'
+      ),
+      h(
+        'li',
+        null,
+        h('b', null, '책마다: '),
+        '책 입구(표지 조각을 영어로 설명해 어느 책인지 맞히기) → 배역 카드와 비밀 미션 → 게임 → 황금 낱말. 책 사이에는 도서관 보드판에서 주사위를 굴려 칸 이벤트(밸런스 수다 · 팀 퀴즈 · 잉크 함정 · 선물)를 해요.'
+      ),
+      h(
+        'li',
+        null,
+        h('b', null, '피날레: '),
+        '잉크 폭풍(외치기·줄서기) → 블롯 이야기의 빈칸을 황금 낱말로 채우기 → 한 줄씩 결말 쓰고 소리 내어 읽기 → 다 같이 "THE END!"'
+      ),
+      h(
+        'li',
+        null,
+        h('b', null, '도움: '),
+        '힌트는 10초 · 20초 · 30초를 기다리면 하나씩 열려요. 더 쉽게 하고 싶으면 "도움 요청"을 누르고 방장 폰에서 수락해요.'
+      ),
+      h('li', null, h('b', null, '개인 정보: '), '가입 없이 얼굴 아이콘과 팀 코드만 써요. 녹음은 서버에 올리지 않아요.')
+    )
   );
 }
 
@@ -286,7 +374,9 @@ function logCard() {
             h(
               'small',
               null,
-              `${x.mission === 2 ? '🚂' : '🚀'} 범인 ${(x.mission === 2 ? suspect2(x.culprit) : suspectOf(x.culprit))?.ko ?? '?'} · ${clockText(x.ms || 0)} · 영어 ${x.said || 0}번`
+              x.mission === 3
+                ? `📚 별 ${x.total ?? '?'}개 · ${clockText(x.ms || 0)} · 영어 ${x.said || 0}번`
+                : `${x.mission === 2 ? '🚂' : '🚀'} 범인 ${(x.mission === 2 ? suspect2(x.culprit) : suspectOf(x.culprit))?.ko ?? '?'} · ${clockText(x.ms || 0)} · 영어 ${x.said || 0}번`
             )
           )
         )
@@ -345,9 +435,11 @@ function renderSetup(mission = 1) {
             h(
               'span',
               { class: 'hint' },
-              mission === 2
-                ? `${ROLES2[roles2.roles[i]].emoji} ${ROLES2[roles2.roles[i]].name}`
-                : `${ROLES[roles.roles[i]].emoji} ${ROLES[roles.roles[i]].name}${team.length > 1 && i === roles.buddy ? ' (힌트 담당)' : ''}`
+              mission === 3
+                ? '📚 책 지킴이'
+                : mission === 2
+                  ? `${ROLES2[roles2.roles[i]].emoji} ${ROLES2[roles2.roles[i]].name}`
+                  : `${ROLES[roles.roles[i]].emoji} ${ROLES[roles.roles[i]].name}${team.length > 1 && i === roles.buddy ? ' (힌트 담당)' : ''}`
             )
           ),
           segmented(
@@ -391,9 +483,11 @@ function renderSetup(mission = 1) {
       h(
         'p',
         { class: 'hint' },
-        mission === 2
-          ? '수준에 따라 같은 문제도 영어와 생각할 거리가 달라져요. 가장 높은 수준인 사람이 수석 탐정으로 마지막 발표를 해요. 이 폰이 방장이 돼요.'
-          : '수준에 따라 같은 문제도 영어와 생각할 거리가 달라져요. 가장 낮은 수준인 사람이 "핍의 짝꿍"이 되어 힌트를 맡아요.'
+        mission === 3
+          ? '수준에 따라 같은 게임도 영어와 도움이 달라져요(Basic은 그림·낱말 고르기, IM3은 문장과 이유). 이 폰이 방장이 되어 게임을 진행해요.'
+          : mission === 2
+            ? '수준에 따라 같은 문제도 영어와 생각할 거리가 달라져요. 가장 높은 수준인 사람이 수석 탐정으로 마지막 발표를 해요. 이 폰이 방장이 돼요.'
+            : '수준에 따라 같은 문제도 영어와 생각할 거리가 달라져요. 가장 낮은 수준인 사람이 "핍의 짝꿍"이 되어 힌트를 맡아요.'
       ),
       startBtn,
       btn('처음으로', () => renderHome(), { cls: 'btn ghost', ico: 'back' })
@@ -406,7 +500,7 @@ function renderSetup(mission = 1) {
 function shareCode(code) {
   const url = `${location.origin}${location.pathname}#/game?join=${code}`;
   const mission = decodeTeam(code).mission;
-  const title = mission === 2 ? TITLE2 : TITLE;
+  const title = MISSION_TITLE[mission];
   const text = `${title.ko} 팀 코드: ${formatCode(code)}\n${url}`;
   shareText(text, title.en).then((ok) => {
     if (!ok)
@@ -445,12 +539,26 @@ function renderCode(code, { fresh = false, joined = false, local } = {}) {
     startBtn.disabled = pick.size === 0;
   };
   const mission = team.mission;
+  let mode = 'online';
+  const modeBox =
+    mission === 3 && !joined
+      ? segmented(
+          [
+            { value: 'online', label: '🟢 폰 여러 대 (실시간)' },
+            { value: 'solo', label: '📱 한 기기' },
+          ],
+          mode,
+          (v) => (mode = v),
+          { label: '연결 방식' }
+        )
+      : null;
   function go() {
     primeSpeech();
     const old = getGameSave(mission);
     const local = [...pick].sort();
     let save;
     if (old && old.code === code && !fresh) save = { ...old, local };
+    else if (mission === 3) save = newSave3(code, { host: fresh && !joined, local, mode: joined ? 'online' : mode });
     else save = mission === 2 ? newSave2(code, local, { host: fresh && !joined }) : newSave(code, local);
     setGameSave(save, mission);
     start(save);
@@ -461,7 +569,7 @@ function renderCode(code, { fresh = false, joined = false, local } = {}) {
       'div',
       { class: 'card stack center gm-codecard' },
       h('div', { class: 'card-title' }, icon('zap'), joined ? '팀에 참가했어요' : '팀 코드'),
-      h('p', { class: 'hint' }, `${mission === 2 ? '🚂' : '🚀'} ${MISSION_NAME[mission]}`),
+      h('p', { class: 'hint' }, `${MISSION_ICON[mission]} ${MISSION_NAME[mission]}`),
       h('div', { class: 'gm-code' }, formatCode(code)),
       joined
         ? null
@@ -482,6 +590,18 @@ function renderCode(code, { fresh = false, joined = false, local } = {}) {
             '다른 폰: English Helper → 게임 탭 → "팀 코드로 참가하기" → 이 코드 입력 (또는 공유한 링크 열기). 폰이 한 대면 그냥 시작하세요.'
           ),
       h('div', { class: 'gm-faces' }, team.players.map(face)),
+      modeBox
+        ? h(
+            'div',
+            { class: 'stack' },
+            modeBox,
+            h(
+              'p',
+              { class: 'hint' },
+              '폰 여러 대: 인터넷으로 모든 폰이 같은 화면을 받아요(이 폰이 방장). 한 기기: 인터넷 없이 이 폰 하나를 돌려 가며 해요.'
+            )
+          )
+        : null,
       mission === 2 && fresh && !joined
         ? h(
             'div',
@@ -504,7 +624,9 @@ function renderCode(code, { fresh = false, joined = false, local } = {}) {
       h(
         'p',
         { class: 'hint' },
-        '다른 폰으로 하는 사람은 빼 주세요. 모든 사람이 어느 한 폰에는 꼭 있어야 해요. 게임 중에도 메뉴에서 바꿀 수 있어요.'
+        mission === 3
+          ? '다른 폰으로 하는 사람은 빼 주세요. 대기실에서도 바꿀 수 있고, 방장이 모두 모인 걸 보고 시작해요.'
+          : '다른 폰으로 하는 사람은 빼 주세요. 모든 사람이 어느 한 폰에는 꼭 있어야 해요. 게임 중에도 메뉴에서 바꿀 수 있어요.'
       ),
       startBtn,
       btn('처음으로', () => renderHome(), { cls: 'btn ghost', ico: 'back' })
@@ -527,7 +649,7 @@ function renderJoin(prefill = '') {
     'aria-label': '팀 코드',
     oninput: (e) => {
       const v = normalizeCode(e.currentTarget.value);
-      if (v.length === 8) e.currentTarget.value = formatCode(v);
+      if (v.length === 8 || v.length === 9) e.currentTarget.value = formatCode(v);
     },
     onkeydown: (e) => {
       if (e.key === 'Enter') check();
@@ -549,7 +671,7 @@ function renderJoin(prefill = '') {
       'div',
       { class: 'card stack' },
       h('div', { class: 'card-title' }, icon('zap'), '팀 코드로 참가하기'),
-      h('p', { class: 'hint' }, '미션을 만든 폰에 나온 8글자 코드를 넣어요.'),
+      h('p', { class: 'hint' }, '미션을 만든 폰에 나온 코드(8~9글자)를 넣어요.'),
       input,
       msg,
       btn('확인', check, { cls: 'btn primary big', ico: 'check' }),
@@ -563,12 +685,13 @@ function renderJoin(prefill = '') {
 
 function start(save) {
   ctl?.close();
-  const open = save.mission === 2 ? openGame2 : openGame;
+  const open = save.mission === 3 ? openGame3 : save.mission === 2 ? openGame2 : openGame;
   ctl = open(body.parentElement || body, save, {
     onExit: () => {
       ctl = null;
       renderHome();
     },
+    onRestart: (s) => start(s),
     onNewMission: () => {
       const team = decodeTeam(save.code);
       const code = encodeTeam({ seed: newSeed(), players: team.players, mission: team.mission });
@@ -601,5 +724,5 @@ export function hide() {
 
 /** 테스트용 */
 export function state() {
-  return { playing: Boolean(ctl), save: getGameSave(), save2: getGameSave(2) };
+  return { playing: Boolean(ctl), save: getGameSave(), save2: getGameSave(2), save3: getGameSave(3), ctl };
 }

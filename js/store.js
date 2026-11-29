@@ -39,6 +39,8 @@ const KEYS = {
   azureUsage: 'eh.azureUsage.v1',
   game: 'eh.game.v1', // 영어 게임 진행 (이 폰): 미션 1 노바 정거장
   game2: 'eh.game2.v1', // 미션 2 오로라 특급
+  game3: 'eh.game3.v1', // 미션 3 책 속으로 (이 폰의 자리 · 방장이면 진행 상태)
+  game3Blobs: 'eh.game3blobs.v1', // 미션 3 그림 릴레이 그림들 (방장)
   gamePrefs: 'eh.gamePrefs.v1',
   gameLog: 'eh.gameLog.v1', // 끝낸 미션 기록
 };
@@ -233,7 +235,7 @@ export function saveLevelTest(result) {
 
 /* ---------- 영어 게임 (진행·설정·끝낸 기록, 이 기기에만) ---------- */
 
-const gameKey = (mission) => (mission === 2 ? KEYS.game2 : KEYS.game);
+const gameKey = (mission) => (mission === 3 ? KEYS.game3 : mission === 2 ? KEYS.game2 : KEYS.game);
 
 /** @param {number} [mission] 1 노바 정거장 · 2 오로라 특급 */
 export function getGameSave(mission = 1) {
@@ -254,6 +256,28 @@ export function setGameSave(save, mission = save?.mission ?? 1) {
 }
 
 const GAME_PREFS = { sound: true, glow: true, autoRead: true, timer: true, team: [] };
+
+/** 미션 3 그림 릴레이의 그림들 (방장 폰). 새 게임이면 code가 달라 버린다 */
+export function getGameBlobs3(code) {
+  const b = readJson(KEYS.game3Blobs, null);
+  return b && b.code === code && b.data && typeof b.data === 'object' ? b.data : {};
+}
+export function setGameBlobs3(code, data) {
+  try {
+    writeJson(KEYS.game3Blobs, { code, data });
+  } catch {
+    /* 저장 공간이 모자라도 게임은 계속 */
+  }
+}
+
+/** 이 기기의 게임용 이름표 (방에서 폰을 구분한다. 개인 정보 없음) */
+export function gameDeviceId() {
+  const p = getGamePrefs();
+  if (typeof p.dev === 'string' && p.dev.length >= 6) return p.dev;
+  const dev = `d${Math.random().toString(36).slice(2, 10)}`;
+  updateGamePrefs({ dev });
+  return dev;
+}
 
 export function getGamePrefs() {
   return { ...GAME_PREFS, ...readJson(KEYS.gamePrefs, {}) };
