@@ -24,7 +24,21 @@ globalThis.FileReader = class {
 };
 
 const photo = await import('../js/lib/photo.js');
-const { fitSize, photoPlan, imageType, rawFallback, guessLang, scanLang, textDirection, scanHistoryItem } = photo;
+const {
+  fitSize,
+  photoPlan,
+  imageType,
+  rawFallback,
+  guessLang,
+  scanLang,
+  textDirection,
+  scanHistoryItem,
+  orderPhotos,
+  fitSendBudget,
+  joinScanPhotos,
+  MAX_PHOTOS,
+  SEND_MAX_BYTES,
+} = photo;
 const { scanImage, askAboutScan } = await import('../js/services/translate.js');
 const { generate } = await import('../js/services/gemini.js');
 
@@ -188,6 +202,75 @@ test('번역 기록 항목: 원문은 남기고 번역은 짧은 미리 보기�
   assert.ok(long.result.endsWith('…'));
 });
 
+test('orderPhotos: 여러 장은 찍은 순서(시각이 이른 것부터)로 10장까지, 시각을 모르는 사진이 있으면 고른 순서 그대로', () => {
+  const f = (name, lastModified) => ({ name, lastModified });
+  const names = (r) => r.files.map((x) => x.name);
+  assert.equal(MAX_PHOTOS, 10);
+  assert.deepEqual(names(orderPhotos([f('c', 300), f('a', 100), f('b', 200)])), ['a', 'b', 'c']);
+  assert.deepEqual(
+    names(orderPhotos([f('x', 100), f('y', 100), f('w', 50)])),
+    ['w', 'x', 'y'],
+    '같은 시각은 고른 순서'
+  );
+  assert.deepEqual(
+    names(orderPhotos([f('c', 300), f('a', 0), f('b', 200)])),
+    ['c', 'a', 'b'],
+    '모르는 시각이 있으면 그대로'
+  );
+  const twelve = Array.from({ length: 12 }, (_, i) => f(`p${i + 1}`, 1000 - i));
+  const r = orderPhotos(twelve);
+  assert.equal(r.dropped, 2);
+  assert.deepEqual(names(r), ['p12', 'p11', 'p10', 'p9', 'p8', 'p7', 'p6', 'p5', 'p4', 'p3'], '가장 먼저 찍은 10장');
+  assert.deepEqual(orderPhotos([]), { files: [], dropped: 0 });
+});
+
+test('fitSendBudget: 크기 합이 한 번에 보낼 수 있는 만큼(14MB)을 넘게 하는 사진은 빼고, 첫 사진은 늘 담는다', () => {
+  assert.equal(SEND_MAX_BYTES, 14e6);
+  assert.deepEqual(
+    fitSendBudget([5e6, 5e6, 5e6, 3e6]),
+    [true, true, false, true],
+    '넘치는 사진만 빼고 다음 작은 사진은 담는다'
+  );
+  assert.deepEqual(fitSendBudget([14e6, 1]), [true, false]);
+  assert.deepEqual(fitSendBudget([20, 30], 40), [true, false]);
+  assert.deepEqual(fitSendBudget([]), []);
+});
+
+test('joinScanPhotos: 사진마다 받은 원문·번역을 사진 번호와 함께 남기고, 빈 줄로 이어 붙인 글도 만든다 (덜 받은 답도)', () => {
+  const r = joinScanPhotos(
+    {
+      sourceLang: 'en',
+      paraphrased: false,
+      photos: [
+        { photo: 1, original: ' Exit ', translation: '출구' },
+        { photo: 2, original: '', translation: '' },
+        { photo: 9, original: 'Push', translation: '미세요' },
+      ],
+    },
+    3
+  );
+  assert.deepEqual(r, {
+    sourceLang: 'en',
+    paraphrased: false,
+    original: 'Exit\n\nPush',
+    translation: '출구\n\n미세요',
+    parts: [
+      { photo: 1, original: 'Exit', translation: '출구' },
+      { photo: 2, original: '', translation: '' },
+      { photo: 3, original: 'Push', translation: '미세요' },
+    ],
+  });
+  assert.deepEqual(joinScanPhotos({ paraphrased: true }, 2), {
+    paraphrased: true,
+    original: '',
+    translation: '',
+    parts: [],
+  });
+  assert.deepEqual(joinScanPhotos({ photos: [{ photo: null, original: 'Hel' }] }, 2).parts, [
+    { photo: 1, original: 'Hel', translation: '' },
+  ]);
+});
+
 /* ---------- scanImage·askAboutScan (Gemini 스트리밍 흉내) ---------- */
 
 const enc = new TextEncoder();
@@ -295,6 +378,101 @@ test('scanImage: 긴 캡처 조각(pieces)은 위에서부터 차례로 보내�
     );
     assert.match(parts[3].text, /overlap by a few lines: read those duplicated lines only once/);
   }
+});
+
+test('scanImage: 여러 장은 사진마다 번호 이름표를 붙여 한 번에 보내고, 사진마다 받아 번호와 함께 돌려준다', async () => {
+  const img = (n) => new Blob([new Uint8Array([0xff, 0xd8, n])], { type: 'image/jpeg' });
+  const long = [img(3), img(4)];
+  const answer = {
+    sourceLang: 'en',
+    photos: [
+      { photo: 1, original: 'Say the words.', translation: '단어를 말해 보세요.' },
+      { photo: 2, original: 'garlic', translation: '마늘' },
+    ],
+  };
+  const full = JSON.stringify(answer);
+  const cut = full.indexOf('"photo":2');
+  const calls = mockFetch([() => sse(part(full.slice(0, cut)), part(full.slice(cut), 'STOP'))]);
+  const partials = [];
+  const r = await scanImage(
+    {
+      photos: [
+        { blob: img(1), pieces: [img(1)], mimeType: 'image/jpeg' },
+        { blob: long[0], pieces: long },
+      ],
+    },
+    { onPartial: (p) => partials.push(p) }
+  );
+  assert.deepEqual(r, {
+    sourceLang: 'en',
+    paraphrased: false,
+    original: 'Say the words.\n\ngarlic',
+    translation: '단어를 말해 보세요.\n\n마늘',
+    parts: [
+      { photo: 1, original: 'Say the words.', translation: '단어를 말해 보세요.' },
+      { photo: 2, original: 'garlic', translation: '마늘' },
+    ],
+  });
+  assert.deepEqual(partials[0].parts, [answer.photos[0]], '받는 대로 사진마다 보여 줄 수 있다');
+  assert.equal(partials[0].translation, '단어를 말해 보세요.');
+
+  assert.equal(calls.length, 1, '한 번에 보낸다');
+  const { contents, generationConfig } = calls[0].body;
+  const parts = contents[0].parts;
+  assert.deepEqual(
+    parts.map((p) => (p.inlineData ? Buffer.from(p.inlineData.data, 'base64')[2] : p.text.split(':')[0])),
+    [
+      'Photo 1',
+      1,
+      'Photo 2 (one long screenshot sent in 2 parts, in order from top to bottom; neighbouring parts overlap by a few lines, so read those duplicated lines only once)',
+      3,
+      4,
+      parts.at(-1).text.split(':')[0],
+    ],
+    '사진마다 번호 이름표 → 사진(긴 캡처는 조각들) 차례로'
+  );
+  const prompt = parts.at(-1).text;
+  assert.match(prompt, /^Above are 2 separate photos, labeled Photo 1 to Photo 2\. Treat each photo on its own/);
+  assert.match(prompt, /For each photo: Read ALL legible text in this photo/);
+  assert.match(prompt, /If a photo has no readable text, leave its original and\s+translation empty/);
+  const schema = generationConfig.responseSchema;
+  assert.deepEqual(schema.propertyOrdering, ['sourceLang', 'photos']);
+  assert.deepEqual(schema.properties.photos.items.propertyOrdering, ['photo', 'original', 'translation']);
+  assert.equal(schema.properties.photos.items.properties.photo.type, 'INTEGER');
+
+  // 한 장만 든 photos는 예전처럼 한 장으로
+  const one = mockFetch([() => sse(part(JSON.stringify(ANSWER), 'STOP'))]);
+  const single = await scanImage({ photos: [{ blob: jpeg }] });
+  assert.equal(one[0].body.contents[0].parts.length, 2);
+  assert.equal(single.parts, undefined);
+});
+
+test('askAboutScan: 여러 장이면 사진마다 [Photo N] 이름표를 붙여 보내고, 요약만 받았으면 사진들도 이름표와 함께', async () => {
+  const scan = {
+    sourceLang: 'en',
+    original: 'Exit\n\nPush',
+    translation: '출구\n\n미세요',
+    parts: [
+      { photo: 1, original: 'Exit', translation: '출구' },
+      { photo: 2, original: '', translation: '' },
+      { photo: 3, original: 'Push', translation: '미세요' },
+    ],
+    image: { photos: [{ blob: jpeg }, { blob: jpeg }, { blob: jpeg }] },
+  };
+  const calls = mockFetch([() => sse(part('두 번째 사진에는 글자가 없어요.', 'STOP'))]);
+  await askAboutScan(scan, [], '두 번째 사진은?');
+  const text = calls[0].body.contents[0].parts[0].text;
+  assert.match(text, /original\):\n"""\n\[Photo 1\]\nExit\n\n\[Photo 2\]\n\(no text\)\n\n\[Photo 3\]\nPush\n"""/);
+  assert.match(text, /Translation:\n"""\n\[Photo 1\]\n출구\n\n\[Photo 2\]\n\(no text\)/);
+  assert.equal(calls[0].body.contents[0].parts.length, 1, '원문이 있으면 사진은 보내지 않는다');
+
+  await askAboutScan({ ...scan, paraphrased: true }, [], '무슨 내용이에요?');
+  const first = calls[1].body.contents[0].parts;
+  assert.deepEqual(
+    first.map((p) => (p.inlineData ? 'img' : p.text.slice(0, 7))),
+    ['Photo 1', 'img', 'Photo 2', 'img', 'Photo 3', 'img', 'Scanned']
+  );
+  assert.match(first.at(-1).text, /see the photos/);
 });
 
 test('scanImage: 저작권(RECITATION)으로 막히면 원문 조각을 지우고, 원문을 옮기지 않는 요약으로 한 번만 다시 묻는다', async () => {
@@ -509,7 +687,45 @@ test('서비스 워커: 사진을 넣을 공간이 모자라면 예전 사진을
     `${SCOPE}#/translate?photo=shared`,
     '글 번역 화면으로 조용히 넘기지 않는다'
   );
-  assert.equal(stores.get('share-inbox').size, 0, '예전 사진이 대신 나오지 않는다');
+  assert.equal(stores.get('share-inbox')?.size ?? 0, 0, '예전 사진이 대신 나오지 않는다');
+});
+
+test('서비스 워커: 여러 장을 공유하면 공유한 순서로 10장까지 넣고(첫 칸에 공유한 수), 예전에 남은 사진은 먼저 지운다', async () => {
+  const { stores, cache, fetchEvent } = loadSw();
+  cache('share-inbox');
+  for (const k of ['shared-photo', 'shared-photo-2', 'shared-photo-3']) {
+    stores.get('share-inbox').set(`${SCOPE}${k}`, new Response('old')); // 꺼내지 못하고 남은 예전 공유
+  }
+  const form = new FormData();
+  form.append('text', '');
+  form.append('image', new File([new Uint8Array([1])], 'p1.jpg', { type: 'image/jpeg' }));
+  form.append('image', new File([new Uint8Array([2])], 'p2.png', { type: 'image/png' }));
+  const res = await fetchEvent(share(form));
+  assert.equal(res.headers.get('Location'), `${SCOPE}#/translate?photo=shared`);
+  const inbox = stores.get('share-inbox');
+  assert.deepEqual(
+    [...inbox.keys()],
+    [`${SCOPE}shared-photo`, `${SCOPE}shared-photo-2`],
+    '예전 3번째 사진이 섞이지 않는다'
+  );
+  const [first, second] = [...inbox.values()];
+  assert.deepEqual(
+    [first.headers.get('X-Shared-Count'), second.headers.get('X-Shared-Count')],
+    ['2', null],
+    '공유한 수는 첫 칸에만'
+  );
+  assert.equal(decodeURIComponent(second.headers.get('X-File-Name')), 'p2.png');
+  assert.equal(second.headers.get('Content-Type'), 'image/png');
+  assert.deepEqual([...new Uint8Array(await second.arrayBuffer())], [2]);
+
+  const many = new FormData();
+  for (let i = 1; i <= 12; i++)
+    many.append('image', new File([new Uint8Array([i])], `${i}.jpg`, { type: 'image/jpeg' }));
+  await fetchEvent(share(many));
+  const keys = [...stores.get('share-inbox').keys()];
+  assert.equal(keys.length, 10, '10장까지');
+  assert.equal(keys.at(-1), `${SCOPE}shared-photo-10`);
+  assert.equal(stores.get('share-inbox').get(`${SCOPE}shared-photo`).headers.get('X-Shared-Count'), '12');
 });
 
 test('서비스 워커: 글만 공유하면 예전처럼 ./?text=…로 보내 app.js가 사전·번역으로 나눈다', async () => {

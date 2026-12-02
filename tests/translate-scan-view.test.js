@@ -686,6 +686,146 @@ test('열 수 없는 파일은 보내지 않고 알린다', async () => {
   assert.equal(scans().length, sent);
 });
 
+/** 찍은 시각(lastModified)과 가로 크기를 정한 사진 */
+const timed = (name, width, lastModified) => {
+  const f = new File([new Uint8Array(5000)], name, { type: 'image/jpeg', lastModified });
+  fakePhotos.set(f, { size: [width, 1000] });
+  return f;
+};
+function pickMany(files) {
+  const input = pickInput();
+  input.files = files;
+  input.value = 'C:\\fakepath\\photo.jpg';
+  input.dispatchEvent(new Event('change'));
+}
+const partHeads = (card) =>
+  descendants(card)
+    .filter((e) => e.classList.contains('scan-part-head'))
+    .map((e) => e.textContent);
+
+test('사진 여러 장: 찍은 순서로 한 번에 보내고, 사진마다 번호를 달아 나눠 보여 주며, 질문에도 사진 번호를 붙인다', async () => {
+  assert.equal(pickInput().multiple, true, '여러 장 고르기');
+  respond = scanAnswer({
+    sourceLang: 'en',
+    photos: [
+      { photo: 1, original: 'Say the words.', translation: '단어를 말해 보세요.' },
+      { photo: 2, original: '', translation: '' },
+      { photo: 3, original: 'garlic', translation: '마늘' },
+    ],
+  });
+  const sent = scans().length;
+  pickMany([timed('c.jpg', 1300, 300), timed('a.jpg', 1100, 100), timed('b.jpg', 1200, 200)]);
+  await until(() => done(), '번역');
+  assert.equal(scans().length, sent + 1, '한 번에 보낸다');
+  const parts = scans().at(-1).contents[0].parts;
+  assert.deepEqual(
+    parts.slice(0, 6).map((x) => x.text ?? sentText(x)),
+    ['Photo 1:', 'JPEG1100x1000', 'Photo 2:', 'JPEG1200x1000', 'Photo 3:', 'JPEG1300x1000'],
+    '찍은 순서대로 번호를 붙인다'
+  );
+  assert.match(parts.at(-1).text, /^Above are 3 separate photos/);
+
+  const [tr, orig, photo] = cards();
+  assert.deepEqual(partHeads(tr), ['사진 1', '사진 2', '사진 3']);
+  assert.deepEqual(partHeads(orig), ['사진 1', '사진 2', '사진 3']);
+  assert.match(tr.textContent, /사진 1단어를 말해 보세요\.사진 2읽을 글자가 없어요사진 3마늘/);
+  assert.ok(
+    descendants(orig).some((e) => e.classList.contains('w') && e.textContent === 'garlic'),
+    '영어 단어는 누를 수 있다'
+  );
+  assert.match(photo.textContent, /^고른 사진 3장/);
+  const cells = descendants(photo).filter((e) => e.classList.contains('photo-cell'));
+  assert.deepEqual(
+    cells.map((c) => c.textContent),
+    ['1', '2', '3']
+  );
+  assert.deepEqual(
+    await Promise.all(cells.map((c) => urlBlobs.get(c.childNodes[0].getAttribute('src')).text())),
+    ['JPEG1100x1000', 'JPEG1200x1000', 'JPEG1300x1000'],
+    '번호와 같은 사진'
+  );
+  cells[1].click();
+  assert.deepEqual([cells[1].classList.contains('big'), cells[1].getAttribute('aria-expanded')], [true, 'true']);
+  cells[1].click();
+  assert.equal(cells[1].classList.contains('big'), false, '다시 누르면 작게');
+  assert.equal(getTranslateHistory()[0].source, 'Say the words.\n\ngarlic', '기록에는 이어 붙인 원문');
+
+  await ask('세 번째 사진 단어는?');
+  await until(() => panelText().includes('답: 세 번째 사진 단어는?'), '답');
+  assert.match(
+    fetchCalls.at(-1).contents[0].parts[0].text,
+    /\[Photo 1\]\nSay the words\.\n\n\[Photo 2\]\n\(no text\)\n\n\[Photo 3\]\ngarlic/
+  );
+  respond = () => sse(answer());
+});
+
+test('사진은 한 번에 10장까지: 넘으면 찍은 순서로 앞의 10장만, 열 수 없는 사진은 빼고 보내며 알리고, 새 사진을 고르면 앞 미리 보기 주소를 지운다', async () => {
+  respond = scanAnswer({ sourceLang: 'en', photos: [{ photo: 1, original: 'Exit', translation: '출구' }] });
+  // 고른 순서와 반대로 찍었다: p12(가로 1011)가 가장 먼저, p1(1000)이 가장 나중
+  const files = Array.from({ length: 12 }, (_, i) => timed(`p${i + 1}.jpg`, 1000 + i, 12 - i));
+  files[8] = new File(['hello'], 'note.txt', { type: 'text/plain', lastModified: 4 }); // p9 자리: 열 수 없는 파일
+  pickMany(files);
+  await until(() => done(), '번역');
+  const parts = scans().at(-1).contents[0].parts;
+  assert.deepEqual(
+    parts.filter((x) => x.inlineData).map((x) => sentText(x)),
+    [11, 10, 9, 7, 6, 5, 4, 3, 2].map((n) => `JPEG${1000 + n}x1000`),
+    '가장 먼저 찍은 10장(p12~p3) 중 열 수 없는 1장을 뺀 9장, 찍은 순서로'
+  );
+  assert.match(parts.at(-1).text, /^Above are 9 separate photos/);
+  assert.match(
+    panelText(),
+    /한 번에 10장까지라 2장은 빼고 보냈어요\. 열 수 없는 사진 1장은 뺐어요\. 뺀 사진은 따로 골라 번역해 주세요\./
+  );
+  assert.equal(liveUrls.size, 9, '보낸 사진만 미리 보기');
+
+  respond = () => sse(answer());
+  pick(jpegFile('one.jpg'));
+  await until(() => done() && panelText().includes('노크해 주세요'), '한 장 번역');
+  assert.equal(liveUrls.size, 1, '앞 미리 보기 주소를 모두 지운다');
+  assert.doesNotMatch(panelText(), /빼고 보냈어요/, '안내는 다음 사진에 남지 않는다');
+  assert.deepEqual(partHeads(cards()[0]), [], '한 장이면 사진 번호를 달지 않는다');
+  assert.match(cards()[2].textContent, /^고른 사진(?! \d)/);
+});
+
+test('여러 장 공유: 공유한 순서대로 모두 꺼내 한 번에 번역하고 보관함을 비운다', async () => {
+  segment('텍스트').click();
+  respond = scanAnswer({
+    sourceLang: 'en',
+    photos: [
+      { photo: 1, original: 'A', translation: '에이' },
+      { photo: 2, original: 'B', translation: '비' },
+    ],
+  });
+  const headers = (name, more = {}) => ({ 'X-File-Name': encodeURIComponent(name), ...more });
+  inbox.set(
+    `${BASE}shared-photo`,
+    new Response(new Blob(['x'], { type: 'image/jpeg' }), { headers: headers('b.jpg', { 'X-Shared-Count': '2' }) })
+  );
+  inbox.set(
+    `${BASE}shared-photo-2`,
+    new Response(new Blob(['y'], { type: 'image/jpeg' }), { headers: headers('a.jpg') })
+  );
+  const opened = decoded.length;
+  show(new URLSearchParams('photo=shared'));
+  await until(() => done(), '공유받은 사진들을 번역한다');
+  assert.equal(inbox.size, 0, '꺼내면 모두 지운다');
+  assert.deepEqual(
+    decoded.slice(opened).map((d) => d.file.name),
+    ['b.jpg', 'a.jpg'],
+    '공유한 순서 그대로'
+  );
+  assert.deepEqual(
+    scans()
+      .at(-1)
+      .contents[0].parts.filter((x) => x.text)
+      .map((x) => x.text.split(' ').slice(0, 2).join(' ')),
+    ['Photo 1:', 'Photo 2:', 'Above are']
+  );
+  assert.deepEqual(partHeads(cards()[0]), ['사진 1', '사진 2']);
+  respond = () => sse(answer());
+});
+
 test('한국어 사진은 영어로: 번역본(영어)의 단어를 누를 수 있고, 기록은 한 → 영', async () => {
   respond = scanAnswer({ sourceLang: 'ko', original: '화장실은 2층', translation: 'Restroom on the 2nd floor' });
   pick(jpegFile('ko.jpg'));

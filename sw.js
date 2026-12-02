@@ -162,22 +162,31 @@ self.addEventListener('message', (event) => {
 // 사진은 잠시 share-inbox에 넣고 번역 화면으로 보내고(화면이 꺼내면서 지운다), 글은 예전처럼 ./?text=…로 넘긴다.
 // share-inbox는 'eh-'로 시작하지 않아야 새 버전을 켤 때(activate) 지워지지 않는다 (js/services/photo-file.js와 같은 이름)
 const SHARE_INBOX = 'share-inbox';
+const SHARE_MAX = 10; // 사진을 여러 장 공유하면 이만큼까지 넣는다 (js/lib/photo.js의 MAX_PHOTOS와 같게)
 
 async function receiveShare(req) {
   const scope = self.registration.scope;
   try {
     const form = await req.formData();
-    const photo = form.getAll('image').find((f) => typeof f !== 'string' && f.size > 0);
-    if (photo) {
-      const key = new URL('shared-photo', scope).href;
+    const photos = form.getAll('image').filter((f) => typeof f !== 'string' && f.size > 0);
+    if (photos.length) {
+      // shared-photo, shared-photo-2, … 차례로 넣는다. 예전에 꺼내지 못하고 남은 사진이 섞이지 않게 먼저 비운다
       try {
+        await caches.delete(SHARE_INBOX);
         const inbox = await caches.open(SHARE_INBOX);
-        await inbox.put(key, new Response(photo, { headers: { 'X-File-Name': encodeURIComponent(photo.name || '') } }));
+        for (const [i, photo] of photos.slice(0, SHARE_MAX).entries()) {
+          const headers = { 'X-File-Name': encodeURIComponent(photo.name || '') };
+          if (!i) headers['X-Shared-Count'] = String(photos.length); // 10장보다 많이 공유했으면 화면이 알린다
+          await inbox.put(
+            new URL(i ? `shared-photo-${i + 1}` : 'shared-photo', scope).href,
+            new Response(photo, { headers })
+          );
+        }
       } catch {
         // 저장 공간이 모자라(QuotaExceededError) 넣지 못했다. 그래도 사진 번역 화면으로 보내
-        // "공유받은 사진을 찾지 못했습니다. 다시 공유해 주세요."를 보여 준다 (예전에 남은 사진이 대신 나오지 않게 지운다)
+        // "공유받은 사진을 찾지 못했습니다. 다시 공유해 주세요."를 보여 준다 (일부만 번역되지 않게 모두 지운다)
         try {
-          await (await caches.open(SHARE_INBOX)).delete(key);
+          await caches.delete(SHARE_INBOX);
         } catch {
           /* 무시 */
         }

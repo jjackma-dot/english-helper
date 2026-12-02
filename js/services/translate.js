@@ -2,6 +2,7 @@
 
 import { getSettings, geminiEnabled } from '../store.js';
 import { splitForTranslation } from '../lib/lang.js';
+import { joinScanPhotos } from '../lib/photo.js';
 import { parseMyMemory, parseMyMemoryMatches, QuotaError } from '../lib/api-parse.js';
 import { generate, S } from './gemini.js';
 
@@ -340,19 +341,52 @@ const SCAN_END =
   'language are both substantial, other for any other language (for example Japanese, Chinese, Vietnamese or French), ' +
   'none if there is no readable text. If there is no readable text, leave original and translation empty.';
 
+/** 여러 장을 한 번에 보낼 때: 사진마다 번호 이름표를 앞에 붙인다 (긴 캡처는 조각들을 함께) */
+const SCAN_PHOTO_LABEL = (i, pieces) =>
+  pieces > 1
+    ? `Photo ${i} (one long screenshot sent in ${pieces} parts, in order from top to bottom; neighbouring parts ` +
+      'overlap by a few lines, so read those duplicated lines only once):'
+    : `Photo ${i}:`;
+
+const SCAN_MANY = (n) =>
+  `Above are ${n} separate photos, labeled Photo 1 to Photo ${n}. Treat each photo on its own and write one entry ` +
+  'per photo in photos, in the same order (photo = its number). For each photo: ';
+
+const SCAN_MANY_END =
+  'Set sourceLang to the main language of the text in all the photos: en for English, ko for Korean, mixed if Korean ' +
+  'and another language are both substantial, other for any other language (for example Japanese, Chinese, Vietnamese ' +
+  'or French), none if no photo has readable text. If a photo has no readable text, leave its original and ' +
+  'translation empty.';
+
 const SCAN_ORIGINAL = {
   transcript:
     'All legible text exactly as written, in reading order, keeping meaningful line breaks; [?] for unclear parts',
   gist: 'Short labels (a few words each) of the parts of the text in the original language, not the full text',
 };
+const SCAN_TRANSLATION =
+  'Natural translation of the whole text with the same line breaks: Korean into English, any other language into Korean';
+const SCAN_LANG = ['en', 'ko', 'mixed', 'other', 'none'];
 
 // 언어 → 원문 → 번역 순서로 받는다 (원문을 먼저 읽어야 번역이 정확하다). 화면에는 번역을 맨 위에 보여 준다
 function scanSchema(task) {
   return S.obj({
-    sourceLang: { ...S.str('Main language of the text in the photo'), enum: ['en', 'ko', 'mixed', 'other', 'none'] },
+    sourceLang: { ...S.str('Main language of the text in the photo'), enum: SCAN_LANG },
     original: S.str(SCAN_ORIGINAL[task]),
-    translation: S.str(
-      'Natural translation of the whole text with the same line breaks: Korean into English, any other language into Korean'
+    translation: S.str(SCAN_TRANSLATION),
+  });
+}
+
+// 여러 장: 사진마다 번호 → 원문 → 번역
+function scanManySchema(task) {
+  return S.obj({
+    sourceLang: { ...S.str('Main language of the text in all the photos'), enum: SCAN_LANG },
+    photos: S.arr(
+      S.obj({
+        photo: { type: 'INTEGER', description: 'Photo number (1 for Photo 1, 2 for Photo 2, ...)' },
+        original: S.str(SCAN_ORIGINAL[task]),
+        translation: S.str(SCAN_TRANSLATION),
+      }),
+      'One entry per photo, in order'
     ),
   });
 }
@@ -362,14 +396,17 @@ function scanSchema(task) {
  * 한국어는 영어로, 다른 언어(주로 영어)는 한국어로. 아주 긴 세로 캡처를 조각낸 사진(pieces)은 위에서부터 차례로 함께
  * 보내고 한 장의 캡처라고 알린다. 저작권 보호(RECITATION)로 원문을 받지 못하면 한 번만, 원문 대신 짧은 이름표와
  * 번역·요약을 다시 받는다 (paraphrased: true).
- * @param {Blob|{blob?: Blob, pieces?: Blob[], data?: string, mimeType?: string}} image
- *   prepareImage() 결과(pieces가 있으면 그것을 보낸다), 사진 Blob, 또는 base64(data)
+ * 여러 장({photos})이면 사진마다 번호 이름표를 붙여 한 번에 보내고 사진마다 따로 받아, 사진 순서대로 이어 붙인
+ * original·translation과 사진별 parts를 돌려준다 (joinScanPhotos).
+ * @param {Blob|{blob?: Blob, pieces?: Blob[], data?: string, mimeType?: string}|{photos: object[]}} image
+ *   prepareImage() 결과(pieces가 있으면 그것을 보낸다), 사진 Blob, base64(data), 또는 그런 사진 여러 장(photos)
  * @param {{signal?: AbortSignal, onPartial?: (partial: object) => void}} [o] onPartial: 스트리밍 중 지금까지의 결과
  * @returns {Promise<{sourceLang: 'en'|'ko'|'mixed'|'other'|'none', original: string, translation: string,
- *          paraphrased: boolean}>}
+ *          paraphrased: boolean, parts?: {photo: number, original: string, translation: string}[]}>}
  */
 export async function scanImage(image, { signal, onPartial } = {}) {
-  const images = await imageParts(image);
+  if (image?.photos?.length > 1) return scanPhotos(image.photos, { signal, onPartial });
+  const images = await imageParts(image?.photos?.[0] ?? image);
   if (!images.length || images.some((p) => !p.inlineData.data)) throw new Error('번역할 사진이 없습니다.');
   const intro = images.length > 1 ? SCAN_PARTS(images.length) : '';
   return transcriptOrGist(
@@ -385,6 +422,37 @@ export async function scanImage(image, { signal, onPartial } = {}) {
     }),
     onPartial
   );
+}
+
+/** 여러 장을 한 번에: 사진마다 번호 이름표 + 사진(긴 캡처는 조각들)을 차례로 보내고 사진마다 원문·번역을 받는다 */
+async function scanPhotos(photos, { signal, onPartial }) {
+  const groups = await Promise.all(photos.map((p) => imageParts(p)));
+  if (groups.some((g) => !g.length || g.some((p) => !p.inlineData.data))) throw new Error('번역할 사진이 없습니다.');
+  const images = groups.flat().length;
+  const join = (r) => joinScanPhotos(r, photos.length);
+  const r = await transcriptOrGist(
+    (task) => ({
+      system: SCAN_SYSTEM,
+      parts: [...labelPhotos(groups), { text: SCAN_MANY(photos.length) + SCAN_TASK[task] + SCAN_MANY_END }],
+      schema: scanManySchema(task),
+      signal,
+      firstChunkMs: 30000 + 5000 * (images - 1),
+      timeoutMs: 90000 + 30000 * (images - 1),
+    }),
+    onPartial && ((p) => onPartial(join(p)))
+  );
+  return join(r);
+}
+
+/** 사진마다 번호 이름표를 앞에 붙인 조각들 */
+function labelPhotos(groups) {
+  return groups.flatMap((g, i) => [{ text: SCAN_PHOTO_LABEL(i + 1, g.length) }, ...g]);
+}
+
+/** 질문할 때 함께 보낼 사진 (여러 장이면 사진마다 번호 이름표를 붙인다) */
+async function photoParts(image) {
+  if (!(image?.photos?.length > 1)) return imageParts(image?.photos?.[0] ?? image);
+  return labelPhotos(await Promise.all(image.photos.map((p) => imageParts(p))));
 }
 
 /** 보낼 사진 → Gemini inlineData 조각들 */
@@ -411,7 +479,9 @@ const ASK_SYSTEM =
 /**
  * 스캔한 글에 대해 묻는다 (Gemini 필요). 앞서 묻고 받은 답(history)을 이어서 보낸다.
  * 저작권 때문에 원문 대신 요약만 받았으면(paraphrased) 원문 대신 사진(image)을 함께 보낸다.
- * @param {{original: string, translation: string, paraphrased?: boolean, image?: object}} scan scanImage 결과 + 사진
+ * 여러 장을 번역했으면 사진마다 [Photo N] 이름표를 붙여 보낸다 ("두 번째 사진" 같은 질문에 답하게).
+ * @param {{original: string, translation: string, paraphrased?: boolean, image?: object,
+ *          parts?: {photo: number, original: string, translation: string}[]}} scan scanImage 결과 + 사진
  * @param {{q: string, a: string}[]} history 앞서 한 질문과 답 (오래된 것부터)
  * @param {string} question
  * @param {{signal?: AbortSignal, onPartial?: (text: string) => void}} [o]
@@ -422,11 +492,16 @@ export async function askAboutScan(scan, history, question, { signal, onPartial 
     .trim()
     .slice(0, QUESTION_MAX);
   if (!q) throw new Error('질문을 입력하세요.');
+  const many = scan.image?.photos?.length > 1 || scan.parts?.length > 1;
+  const text = (k) =>
+    many && scan.parts?.length
+      ? scan.parts.map((p) => `[Photo ${p.photo}]\n${p[k] || '(no text)'}`).join('\n\n')
+      : scan[k];
   const context =
-    `Scanned text (original):\n"""\n${scan.paraphrased ? '(Not available because of copyright: see the photo.)' : scan.original}\n"""\n\n` +
-    `Translation:\n"""\n${scan.translation}\n"""`;
+    `Scanned text (original):\n"""\n${scan.paraphrased ? `(Not available because of copyright: see the photo${many ? 's' : ''}.)` : text('original')}\n"""\n\n` +
+    `Translation:\n"""\n${text('translation')}\n"""`;
   const first =
-    scan.paraphrased && scan.image ? [...(await imageParts(scan.image)), { text: context }] : [{ text: context }];
+    scan.paraphrased && scan.image ? [...(await photoParts(scan.image)), { text: context }] : [{ text: context }];
   const contents = [
     { role: 'user', parts: first },
     { role: 'model', parts: [{ text: '네, 이 글에 대해 무엇이든 물어보세요.' }] },

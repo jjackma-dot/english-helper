@@ -10,6 +10,10 @@ export const MAX_SLICES = 6; // 조각은 이만큼까지. 더 길면 사진을 
 export const JPEG_QUALITY = 0.85;
 // 열지 못한 사진을 원본 그대로 보낼 수 있는 크기. Gemini 한 번 요청은 약 20MB이고 base64로 보내면 4/3배가 된다
 export const RAW_MAX_BYTES = 14e6;
+// 스캔에서 한 번에 번역하는 사진 수 (sw.js의 SHARE_MAX와 같게)
+export const MAX_PHOTOS = 10;
+// 여러 장을 한 번에 보낼 때 사진 크기의 합 (요청 하나에 담는다)
+export const SEND_MAX_BYTES = RAW_MAX_BYTES;
 const HISTORY_SOURCE_MAX = 3000; // 번역 기록에 넣는 원문 최대 글자 수
 const HISTORY_PREVIEW_MAX = 120; // 번역 기록에 넣는 번역 미리 보기 글자 수
 
@@ -63,6 +67,64 @@ export function photoPlan(width, height) {
   const sh = Math.ceil((H + (n - 1) * SLICE_OVERLAP) / n);
   const slices = Array.from({ length: n }, (_, i) => ({ y: Math.round((i * (H - sh)) / (n - 1)), height: sh }));
   return { width: W, height: H, slices, small };
+}
+
+/**
+ * 여러 장을 고르면 찍은 순서(파일 시각이 이른 것부터)로 늘어놓고 앞에서부터 max장. 시각을 모르는 사진이 있으면
+ * 고른 순서 그대로 둔다 (같은 시각끼리도).
+ * @param {{lastModified?: number}[]} files
+ * @returns {{files: any[], dropped: number}} dropped: max를 넘어 뺀 수
+ */
+export function orderPhotos(files, max = MAX_PHOTOS) {
+  const list = [...(files ?? [])];
+  const known = list.every((f) => f?.lastModified > 0);
+  const sorted = known
+    ? list
+        .map((f, i) => ({ f, i }))
+        .sort((a, b) => a.f.lastModified - b.f.lastModified || a.i - b.i)
+        .map((x) => x.f)
+    : list;
+  return { files: sorted.slice(0, max), dropped: Math.max(0, sorted.length - max) };
+}
+
+/**
+ * 한 번에 보낼 사진 고르기: 앞에서부터 담다가 크기 합이 max를 넘게 하는 사진은 뺀다 (첫 사진은 늘 담는다 —
+ * 한 장은 prepareImage가 이미 보낼 수 있는 크기로 만들었다)
+ * @param {number[]} sizes 사진마다 보낼 바이트 수
+ * @returns {boolean[]} 사진마다 담는지
+ */
+export function fitSendBudget(sizes, max = SEND_MAX_BYTES) {
+  let total = 0;
+  return sizes.map((s, i) => {
+    if (i && total + s > max) return false;
+    total += s;
+    return true;
+  });
+}
+
+/**
+ * 여러 장을 한 번에 보낸 스캔 답(photos: 사진마다 원문·번역)을 한 장일 때 모양으로 바꾼다. original·translation은
+ * 사진마다 빈 줄로 이어 붙이고(기록·복사·읽기·고쳐서 번역에 쓴다), parts에 사진 번호와 함께 남긴다 (화면에 사진마다
+ * 나눠 보여 주고, 질문할 때 어느 사진인지 알린다). 스트리밍 중인 덜 끝난 답도 받는다.
+ * @param {{photos?: {photo?: number, original?: string, translation?: string}[]}} r
+ * @param {number} count 보낸 사진 수 (이 범위 밖의 번호는 차례대로 매긴다)
+ */
+export function joinScanPhotos(r, count) {
+  const { photos, ...rest } = r ?? {};
+  const parts = (Array.isArray(photos) ? photos : [])
+    // 스트리밍 중 아직 아무것도 받지 못한 항목({})은 건너뛴다
+    .filter((p) => p && typeof p === 'object' && (p.photo != null || p.original || p.translation))
+    .map((p, i) => ({
+      photo: Number.isInteger(p.photo) && p.photo >= 1 && p.photo <= count ? p.photo : i + 1,
+      original: str(p.original),
+      translation: str(p.translation),
+    }));
+  const join = (k) =>
+    parts
+      .map((p) => p[k])
+      .filter(Boolean)
+      .join('\n\n');
+  return { ...rest, original: join('original'), translation: join('translation'), parts };
 }
 
 /** 사진 형식. 형식이 비어 있거나 사진 형식이 아니면(일부 갤러리 앱·공유) 파일 이름의 확장자로 짐작한다 */

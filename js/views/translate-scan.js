@@ -1,15 +1,16 @@
-// 번역 탭 "스캔": 카메라로 비추다 "카메라"를 누르면 그 장면을 멈추고 바로 번역하고, "사진"으로 고른 사진(안드로이드는
-// 다른 앱에서 공유받은 사진도)을 번역한다. 한국어는 영어로, 영어 등 다른 언어는 한국어로 (Gemini 필요).
-// 결과는 맨 위에 전체 번역본 → 전체 원문 → 찍은(고른) 사진 순으로 문장을 나누지 않고 한 번에 보여 주고,
-// 맨 아래 질문 칸에서 그 글에 대해 Gemini에게 물을 수 있다. 사진은 번역·질문할 때만 보내고 앱에 보관하지 않는다.
+// 번역 탭 "스캔": 카메라로 비추다 "카메라"를 누르면 그 장면을 멈추고 바로 번역하고, "사진"으로 고른 사진(여러 장이면
+// 찍은 순서로 10장까지, 안드로이드는 다른 앱에서 공유받은 사진도)을 번역한다. 한국어는 영어로, 영어 등 다른 언어는
+// 한국어로 (Gemini 필요). 결과는 맨 위에 전체 번역본 → 전체 원문 → 찍은(고른) 사진 순으로 문장을 나누지 않고 한 번에
+// 보여 주고(여러 장이면 사진마다 번호를 달아 나눈다), 맨 아래 질문 칸에서 그 글에 대해 Gemini에게 물을 수 있다.
+// 사진은 번역·질문할 때만 보내고 앱에 보관하지 않는다.
 // 다른 탭·다른 번역 방식으로 가면 카메라를 끄고, 앱을 벗어나면 껐다가 돌아오면 다시 켠다.
 
 import { h, btn, iconBtn, clear, copyWithToast, errorMessage, isAndroid } from '../ui.js';
 import { icon } from '../icons.js';
 import { geminiEnabled, pushTranslateHistory } from '../store.js';
-import { scanHistoryItem, scanLang } from '../lib/photo.js';
+import { MAX_PHOTOS, fitSendBudget, orderPhotos, scanHistoryItem, scanLang } from '../lib/photo.js';
 import { QUESTION_MAX, askAboutScan, scanImage } from '../services/translate.js';
-import { prepareImage, takeSharedPhoto } from '../services/photo-file.js';
+import { prepareImage, takeSharedPhotos } from '../services/photo-file.js';
 import { cameraSupported, openCamera } from '../services/camera.js';
 import { keepAwake } from '../services/wake-lock.js';
 import { speak } from '../speech.js';
@@ -34,6 +35,21 @@ function loadingLine(msg) {
   return h('p', { class: 'muted loading' }, h('span', { class: 'spinner' }), msg);
 }
 
+/** 번역할 사진들 (prepareImage 결과 모양). 여러 장이면 {photos: [...]} */
+const photosOf = (img) => img?.photos ?? (img ? [img] : []);
+
+/** 고른 사진 중 보내지 않은 것이 있으면 알릴 말 */
+function leftOutNote({ dropped = 0, failed = 0, tooBig = 0 }) {
+  return [
+    dropped ? `한 번에 ${MAX_PHOTOS}장까지라 ${dropped}장은 빼고 보냈어요.` : '',
+    failed ? `열 수 없는 사진 ${failed}장은 뺐어요.` : '',
+    tooBig ? `한 번에 보내기엔 사진이 커서 ${tooBig}장은 뺐어요.` : '',
+    dropped || tooBig ? '뺀 사진은 따로 골라 번역해 주세요.' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
 /**
  * @param {{onEdit: (text: string, lang: 'en'|'ko'|'other') => void, onSaved: () => void, tips: () => HTMLElement}} o
  *   onEdit: 읽은 원문을 고쳐서 다시 번역하게 텍스트 번역 칸에 넣기, onSaved: 번역 기록에 넣은 뒤,
@@ -50,9 +66,10 @@ export function buildScanPanel({ onEdit, onSaved, tips }) {
   let activeAt = 0; // 카메라를 켜거나 누른 때 (오래 쓰지 않으면 끈다)
   let idleTimer = 0;
   let torchOn = false;
-  let image = null; // 번역할 사진 (prepareImage 결과 모양). 다시 시도·질문은 이것을 그대로 쓴다
+  let image = null; // 번역할 사진 (prepareImage 결과 모양, 여러 장이면 {photos}). 다시 시도·질문은 이것을 그대로 쓴다
   let kind = 'camera'; // 'camera' 찍은 장면 | 'photo' 고른 사진
-  let thumbUrl = '';
+  let note = ''; // 고른 사진 중 빼고 보낸 것 안내
+  let thumbUrls = [];
   let job = 0; // 사진을 고르거나 찍을 때마다 늘어남: 그사이 늦게 끝난 준비를 버린다
   let ctrl = null; // 진행 중인 번역 요청
   let result = null; // 번역 결과 (스트리밍 중이면 지금까지)
@@ -76,11 +93,12 @@ export function buildScanPanel({ onEdit, onSaved, tips }) {
   const pickInput = h('input', {
     type: 'file',
     accept: 'image/*',
+    multiple: true,
     hidden: true,
     onchange: () => {
-      const file = pickInput.files?.[0];
+      const files = [...(pickInput.files ?? [])];
       pickInput.value = ''; // 같은 사진을 다시 골라도 알 수 있게
-      if (file) usePhoto(file);
+      if (files.length) usePhotos(files);
     },
   });
   const photoBtn = btn('사진', () => pickInput.click(), { cls: 'btn', ico: 'image' });
@@ -102,6 +120,9 @@ export function buildScanPanel({ onEdit, onSaved, tips }) {
     },
   });
   const noPreview = h('p', { class: 'hint center', hidden: true }, '미리 볼 수 없는 형식이지만 번역은 됩니다.');
+  const oneFrame = h('div', { class: 'photo-frame' }, shot, noPreview);
+  // 여러 장: 번호를 단 작은 사진들 (누르면 크게)
+  const photoGrid = h('div', { class: 'photo-grid', hidden: true });
   const shotTitle = h('b', null);
   // 아주 긴 스크롤 캡처는 조각 수에 맞추느라 사진을 줄여 보낸다
   const smallNote = h(
@@ -115,7 +136,8 @@ export function buildScanPanel({ onEdit, onSaved, tips }) {
     'section',
     { class: 'card scan-card' },
     h('div', { class: 'scan-head' }, shotTitle),
-    h('div', { class: 'photo-frame' }, shot, noPreview),
+    oneFrame,
+    photoGrid,
     smallNote
   );
   const resultBox = h('div', { class: 'stack scan-result' }, trCard, origCard, shotCard);
@@ -258,8 +280,13 @@ export function buildScanPanel({ onEdit, onSaved, tips }) {
 
   /* ---------- 사진 ---------- */
 
-  /** "사진"으로 고른 사진: 카메라를 끄고 보낼 크기로 준비해서 번역한다 */
-  async function usePhoto(file) {
+  /**
+   * "사진"으로 고른 사진들: 카메라를 끄고, 여러 장이면 찍은 순서로 MAX_PHOTOS장까지 하나씩 보낼 크기로 준비해서
+   * 한 번에 번역한다. 열 수 없는 사진과, 다 합쳐 한 번에 보내기에 너무 큰 사진은 빼고 알린다.
+   * @param {File[]} files
+   * @param {number} [total] 고른(공유한) 사진 수 (공유는 sw.js가 일부만 넘겨줄 수 있다)
+   */
+  async function usePhotos(files, total = files.length) {
     const my = ++job;
     want = false;
     closeCamera();
@@ -271,20 +298,33 @@ export function buildScanPanel({ onEdit, onSaved, tips }) {
     result = null;
     qa = [];
     render();
-    clear(trBody).append(loadingLine('사진을 준비하는 중…'));
-    let p;
-    try {
-      p = await prepareImage(file);
-    } catch (e) {
-      if (my !== job) return;
-      clear(trBody).append(h('p', { class: 'error-text' }, errorMessage(e)));
+    const list = orderPhotos(files).files;
+    const ready = [];
+    let failed = 0;
+    let error = null;
+    for (const [i, file] of list.entries()) {
+      clear(trBody).append(
+        loadingLine(list.length > 1 ? `사진을 준비하는 중… (${i + 1}/${list.length})` : '사진을 준비하는 중…')
+      );
+      try {
+        ready.push(await prepareImage(file));
+      } catch (e) {
+        failed++;
+        error = e;
+      }
+      if (my !== job) return; // 그사이 다른 사진을 골랐거나 카메라로 돌아갔다
+    }
+    if (!ready.length) {
+      clear(trBody).append(h('p', { class: 'error-text' }, errorMessage(error)));
       return;
     }
-    if (my !== job) return; // 그사이 다른 사진을 골랐거나 카메라로 돌아갔다
-    use(p, 'photo', my);
+    const fits = fitSendBudget(ready.map((p) => p.pieces.reduce((n, b) => n + b.size, 0)));
+    const send = ready.filter((_, i) => fits[i]);
+    const left = { dropped: Math.max(0, total - list.length), failed, tooBig: ready.length - send.length };
+    use(send.length > 1 ? { photos: send } : send[0], 'photo', my, leftOutNote(left));
   }
 
-  /** 다른 앱에서 공유받은 사진을 꺼내 번역한다 */
+  /** 다른 앱에서 공유받은 사진(여러 장일 수 있다)을 꺼내 번역한다 */
   async function takeShared() {
     const my = ++job;
     want = false;
@@ -297,23 +337,24 @@ export function buildScanPanel({ onEdit, onSaved, tips }) {
     showThumb(null);
     render();
     clear(trBody).append(loadingLine('공유받은 사진을 여는 중…'));
-    let file = null;
+    let shared = { files: [], total: 0 };
     try {
-      file = await takeSharedPhoto();
+      shared = await takeSharedPhotos();
     } catch {
-      file = null;
+      /* 못 꺼냈다 */
     }
     if (my !== job) return;
-    if (file) usePhoto(file);
+    if (shared.files.length) usePhotos(shared.files, shared.total);
     else clear(trBody).append(h('p', { class: 'error-text' }, '공유받은 사진을 찾지 못했습니다. 다시 공유해 주세요.'));
   }
 
-  /** 찍은 장면·준비한 사진을 보여 주고 번역한다 */
-  function use(img, k, my = ++job) {
+  /** 찍은 장면·준비한 사진(들)을 보여 주고 번역한다. leftOut: 고른 사진 중 빼고 보낸 것 안내 */
+  function use(img, k, my = ++job, leftOut = '') {
     if (my !== job) return;
     stopRequests();
     image = img;
     kind = k;
+    note = leftOut;
     view = 'result';
     result = null;
     qa = [];
@@ -324,14 +365,44 @@ export function buildScanPanel({ onEdit, onSaved, tips }) {
     else stopped();
   }
 
+  /** 미리 보기: 한 장은 크게, 여러 장은 번호를 단 작은 사진들 (누르면 크게) */
   function showThumb(img) {
-    if (thumbUrl) URL.revokeObjectURL(thumbUrl);
-    thumbUrl = img ? URL.createObjectURL(img.blob) : '';
-    if (thumbUrl) shot.setAttribute('src', thumbUrl);
+    for (const u of thumbUrls) URL.revokeObjectURL(u);
+    const photos = photosOf(img);
+    thumbUrls = photos.map((p) => URL.createObjectURL(p.blob));
+    const many = photos.length > 1;
+    const one = many ? '' : thumbUrls[0] || '';
+    if (one) shot.setAttribute('src', one);
     else shot.removeAttribute('src');
-    shot.hidden = !thumbUrl;
+    shot.hidden = !one;
     noPreview.hidden = true;
-    smallNote.hidden = !img?.small;
+    oneFrame.hidden = many;
+    photoGrid.hidden = !many;
+    clear(photoGrid);
+    if (many) photoGrid.append(...thumbUrls.map((u, i) => gridCell(u, i + 1)));
+    smallNote.hidden = !photos.some((p) => p.small);
+  }
+
+  function gridCell(url, n) {
+    const cell = h(
+      'button',
+      {
+        type: 'button',
+        class: 'photo-cell',
+        'aria-label': `사진 ${n} 크게 보기`,
+        'aria-expanded': 'false',
+        onclick: () => cell.setAttribute('aria-expanded', String(cell.classList.toggle('big'))),
+      },
+      h('img', {
+        class: 'photo-thumb',
+        src: url,
+        alt: `사진 ${n}`,
+        // 크롬이 못 여는 HEIF 사진 등 (Gemini에는 원본을 그대로 보낸다)
+        onerror: (e) => e.currentTarget.replaceWith(h('span', { class: 'photo-none' }, '미리 보기 없음')),
+      }),
+      h('span', { class: 'photo-num' }, String(n))
+    );
+    return cell;
   }
 
   /* ---------- 번역 ---------- */
@@ -472,6 +543,23 @@ export function buildScanPanel({ onEdit, onSaved, tips }) {
     const translation = String(r.translation ?? '').trim();
     const [from, to] = sides(r);
     const names = SIDES[r.sourceLang] ?? (r.sourceLang ? SIDES[from] : null);
+    // 여러 장이면 사진마다 번호를 달아 나눈다 (글자가 없는 사진은 다 받은 뒤에 알린다)
+    const many = photosOf(image).length > 1;
+    const body = (k, text, lang) =>
+      many
+        ? (r.parts ?? [])
+            .filter((p) => p[k] || done)
+            .map((p) =>
+              h(
+                'div',
+                { class: 'scan-part' },
+                h('div', { class: 'scan-part-head' }, `사진 ${p.photo}`),
+                p[k] ? textView(p[k], lang) : h('p', { class: 'muted small' }, '읽을 글자가 없어요')
+              )
+            )
+        : text
+          ? [textView(text, lang)]
+          : [];
 
     clear(trHead).append(
       h('b', null, '전체 번역본'),
@@ -480,10 +568,11 @@ export function buildScanPanel({ onEdit, onSaved, tips }) {
     );
     clear(trBody).append(
       ...[
+        note ? h('p', { class: 'hint' }, note) : null,
         r.paraphrased
           ? h('p', { class: 'hint' }, '저작권 보호 때문에 원문을 그대로 옮기지 않고 요약해서 보여 드려요.')
           : null,
-        translation ? textView(translation, r.sourceLang === 'mixed' ? 'mixed' : to) : null,
+        ...(translation ? body('translation', translation, r.sourceLang === 'mixed' ? 'mixed' : to) : []),
         !done ? loadingLine(original || translation ? '번역하는 중…' : wait) : null,
         done && !translation && !original
           ? h('p', { class: 'muted' }, '사진에서 읽을 수 있는 글자를 찾지 못했어요.')
@@ -502,7 +591,9 @@ export function buildScanPanel({ onEdit, onSaved, tips }) {
     );
     clear(origBody).append(
       ...[
-        original ? textView(original, r.paraphrased ? 'plain' : r.sourceLang === 'mixed' ? 'mixed' : from) : null,
+        ...(original
+          ? body('original', original, r.paraphrased ? 'plain' : r.sourceLang === 'mixed' ? 'mixed' : from)
+          : []),
         !original && !done ? h('p', { class: 'muted small' }, '읽는 중…') : null,
         !original && done ? h('p', { class: 'muted small' }, '없음') : null,
       ].filter(Boolean)
@@ -596,7 +687,8 @@ export function buildScanPanel({ onEdit, onSaved, tips }) {
     torchBtn.setAttribute('aria-pressed', String(torchOn));
     cameraBtn.classList.toggle('primary', live);
     stopBtn.disabled = !(cam || opening || ctrl || qCtrl);
-    shotTitle.textContent = kind === 'camera' ? '찍은 사진' : '고른 사진';
+    const count = photosOf(image).length;
+    shotTitle.textContent = kind === 'camera' ? '찍은 사진' : count > 1 ? `고른 사진 ${count}장` : '고른 사진';
     askBtn.disabled = Boolean(qCtrl);
   }
 

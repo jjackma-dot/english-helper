@@ -1,6 +1,6 @@
 // 사진 번역에 보낼 사진 준비(돌려 찍은 방향 바로잡기·줄이기·긴 캡처 조각내기·JPEG), 다른 앱에서 공유받은 사진 꺼내기
 
-import { photoPlan, rawFallback, JPEG_QUALITY } from '../lib/photo.js';
+import { photoPlan, rawFallback, JPEG_QUALITY, MAX_PHOTOS } from '../lib/photo.js';
 
 // 공유받은 사진을 sw.js가 잠시 넣어 두는 곳 (sw.js와 같아야 한다)
 export const SHARE_INBOX = 'share-inbox';
@@ -118,25 +118,39 @@ export async function prepareImage(file) {
   }
 }
 
-/** 다른 앱에서 "공유 → English Helper"로 보낸 사진을 꺼낸다. 꺼내면 지운다 (두 번 꺼내지 않게). 없으면 null */
-export async function takeSharedPhoto() {
-  if (typeof caches === 'undefined') return null;
+/**
+ * 다른 앱에서 "공유 → English Helper"로 보낸 사진들을 꺼낸다 (sw.js가 shared-photo, shared-photo-2, …에 넣어 둠).
+ * 꺼내면 모두 지운다 (두 번 꺼내지 않게).
+ * @returns {Promise<{files: File[], total: number}>} total: 공유한 사진 수 (sw.js가 SHARE_MAX장까지만 넣는다). 없으면 빈 목록
+ */
+export async function takeSharedPhotos() {
+  if (typeof caches === 'undefined') return { files: [], total: 0 };
   const inbox = await caches.open(SHARE_INBOX);
-  const key = new URL(SHARED_KEY, location.href).href;
-  const res = await inbox.match(key);
-  if (!res) return null;
+  const files = [];
+  let total = 0;
   try {
-    const blob = await res.blob();
-    let name = '';
-    try {
-      name = decodeURIComponent(res.headers.get('X-File-Name') || '');
-    } catch {
-      /* 이름은 없어도 된다 */
+    for (let i = 1; i <= MAX_PHOTOS; i++) {
+      const res = await inbox.match(new URL(i > 1 ? `${SHARED_KEY}-${i}` : SHARED_KEY, location.href).href);
+      if (!res) break;
+      if (i === 1) total = Number(res.headers.get('X-Shared-Count')) || 0;
+      files.push(await sharedFile(res));
     }
-    return new File([blob], name || 'shared-photo', { type: blob.type });
   } finally {
-    await inbox.delete(key);
+    await caches.delete(SHARE_INBOX);
   }
+  return { files, total: Math.max(total, files.length) };
+}
+
+async function sharedFile(res) {
+  const blob = await res.blob();
+  let name = '';
+  try {
+    name = decodeURIComponent(res.headers.get('X-File-Name') || '');
+  } catch {
+    /* 이름은 없어도 된다 */
+  }
+  // 공유(multipart)로는 찍은 시각이 오지 않는다: 0(모름)으로 두어 공유한 순서 그대로 늘어놓게 한다
+  return new File([blob], name || 'shared-photo', { type: blob.type, lastModified: 0 });
 }
 
 /** 꺼내지 않고 남은 공유 사진을 지운다 (모든 데이터 지우기) */
