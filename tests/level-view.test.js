@@ -53,7 +53,13 @@ const SDK = {
         const textOut = `answer ${n} recorded for ${Math.round(this.audioConfig.file.size / 32000)} seconds`;
         // 문장 읽기(읽을 글이 있음)는 그 글의 낱말을 모두 읽은 것으로, 마지막 낱말만 발음이 틀린 것으로
         const ref = this.pa.referenceText;
-        const refWords = ref ? ref.split(/\s+/).map((w) => w.replace(/[^A-Za-z']/g, '')) : [];
+        // Azure처럼 낱말 앞뒤 문장부호만 떼고 낱말 안의 하이픈은 둔다 (Wi-Fi를 WiFi로 붙이면 그 글이 뽑힐 때만 점수가 달라진다)
+        const refWords = ref
+          ? ref
+              .split(/\s+/)
+              .map((w) => w.replace(/^[^A-Za-z0-9']+|[^A-Za-z0-9']+$/g, ''))
+              .filter(Boolean)
+          : [];
         const words = ref
           ? refWords.map((w, i) => ({
               Word: w,
