@@ -157,6 +157,29 @@ export function tokenizeEnglish(text) {
 }
 
 /**
+ * text의 [start, end) 자리(누른 단어)가 든 문장. 줄바꿈은 늘 문장 경계이고, 줄 안에서는 . ! ? … 뒤에 빈칸이 오면
+ * 나눈다(목록 번호 "1. "도 떨어진다). 단어 탭 사전에 긴 글 전체 대신 이 문장만 문맥으로 보낸다
+ */
+export function sentenceAt(text, start, end = start) {
+  const s = String(text ?? '');
+  const lineStart = s.lastIndexOf('\n', start - 1) + 1;
+  const nl = s.indexOf('\n', end);
+  const line = s.slice(lineStart, nl < 0 ? s.length : nl);
+  const a = start - lineStart;
+  const b = end - lineStart;
+  let from = 0;
+  let to = line.length;
+  for (const m of line.matchAll(/[.!?…]+["'’”)\]]*\s+/g)) {
+    if (m.index + m[0].length <= a) from = m.index + m[0].length;
+    else if (m.index >= b) {
+      to = m.index + m[0].trimEnd().length;
+      break;
+    }
+  }
+  return line.slice(from, to).trim();
+}
+
+/**
  * 글의 offset 자리(길게 누른 곳)에 있는 영어 단어. 단어 바로 앞·뒤 경계도 그 단어로 본다.
  * 단어 안의 '·-는 단어에 넣는다 (don't, well-known). 한글·문장부호 위거나 숫자에 붙은 글자(3pm)면 null
  * @returns {{word: string, start: number, end: number}|null}

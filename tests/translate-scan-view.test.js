@@ -106,6 +106,15 @@ class FakeElement extends FakeNode {
     if (document.activeElement === this) document.activeElement = null;
   }
   scrollIntoView() {}
+  // <dialog>: 단어 시트
+  showModal() {
+    this.open = true;
+  }
+  close() {
+    if (!this.open) return;
+    this.open = false;
+    this.dispatchEvent(new Event('close'));
+  }
   // <video>: 카메라 스트림을 받으면 1920×1080 그림이 나온다
   get videoWidth() {
     return this.srcObject ? 1920 : 0;
@@ -686,6 +695,48 @@ test('한국어 사진은 영어로: 번역본(영어)의 단어를 누를 수 �
   assert.ok(descendants(tr).some((e) => e.classList.contains('w') && e.textContent === 'Restroom'));
   assert.equal(descendants(orig).filter((e) => e.classList.contains('w')).length, 0);
   assert.deepEqual([getTranslateHistory()[0].from, getTranslateHistory()[0].to], ['ko', 'en']);
+});
+
+test('한·영이 섞인 단어장 사진: 원문·번역본 모두 영어 단어를 누르면 뜻이 나오고, 문맥은 글 전체가 아니라 그 문장', async () => {
+  respond = scanAnswer({
+    sourceLang: 'mixed',
+    original: 'Say the words 3 times.\n1. garlic 마늘\n2. tomato 토마토',
+    translation: '단어를 3번 말해 보세요.\n1. 마늘 garlic\n2. 토마토 tomato',
+  });
+  pick(jpegFile('words.jpg'));
+  await until(() => done(), '결과');
+  const [tr, orig] = cards();
+  const words = (card) => descendants(card).filter((e) => e.classList.contains('w'));
+  assert.match(tr.textContent, /한국어·영어 → 영어·한국어/);
+  assert.match(tr.textContent, /1\. 마늘 garlic\n?2\. 토마토 tomato/, '한글도 그대로 함께 보인다');
+  assert.deepEqual(
+    words(tr).map((e) => e.textContent),
+    ['garlic', 'tomato']
+  );
+  assert.deepEqual(
+    words(orig).map((e) => e.textContent),
+    ['Say', 'the', 'words', 'times', 'garlic', 'tomato']
+  );
+  assert.ok(
+    [...words(tr), ...words(orig)].every((e) => e.attributes.lang === 'en'),
+    '영어 단어 버튼만 영어로 적는다'
+  );
+  assert.equal(
+    descendants(tr).find((e) => e.classList.contains('tappable')).attributes.lang,
+    undefined,
+    '섞인 글 전체를 영어로 적지 않는다'
+  );
+
+  respond = scanAnswer({ word: 'garlic', partOfSpeech: '명사', meaning: '마늘', inContext: '음식 재료 마늘' });
+  const sent = fetchCalls.length;
+  words(tr)[0].click();
+  const sheet = () => descendants(body).find((e) => e.tagName === 'DIALOG');
+  await until(() => sheet()?.textContent.includes('음식 재료 마늘'), '뜻이 나온다');
+  assert.equal(fetchCalls.length, sent + 1);
+  assert.match(fetchCalls.at(-1).contents[0].parts[0].text, /^Word: "garlic"\nSentence: "마늘 garlic"\n/);
+  sheet().close();
+  assert.equal(sheet(), undefined, '닫으면 사라진다');
+  respond = () => sse(answer());
 });
 
 test('일본어 사진: 영어로 다루지 않고(단어 누르기·영어 읽기 없음), 고쳐서 번역·기록 다시 번역은 한국어로', async () => {

@@ -435,10 +435,21 @@ export function buildScanPanel({ onEdit, onSaved, tips }) {
     return [from, from === 'ko' ? 'en' : 'ko'];
   }
 
-  /** 글 한 덩어리: 영어는 단어를 누르면 뜻이 나오게 */
+  /**
+   * 글 한 덩어리: 영어 단어는 누르면 뜻이 나오게 (한국어 글·한영이 섞인 글(단어장 등) 속 영어 단어도).
+   * 다른 외국어(other)와 저작권 때문에 받은 요약 이름표(plain)는 글자만. 뜻 찾기 문맥은 글 전체 대신 그 단어가 든 문장
+   * @param {'en'|'ko'|'mixed'|'other'|'plain'} lang
+   */
   function textView(text, lang) {
-    return lang === 'en'
-      ? tappableEnglish(text, { source: SOURCE, tag: 'div', cls: 'scan-text' })
+    const tappable = lang === 'en' || ((lang === 'ko' || lang === 'mixed') && /[A-Za-z]/.test(text));
+    return tappable
+      ? tappableEnglish(text, {
+          source: SOURCE,
+          tag: 'div',
+          cls: 'scan-text',
+          lang: lang === 'mixed' ? null : lang,
+          sentence: true,
+        })
       : h('div', { class: 'scan-text', lang: lang === 'ko' ? 'ko' : null }, text);
   }
 
@@ -491,7 +502,7 @@ export function buildScanPanel({ onEdit, onSaved, tips }) {
     );
     clear(origBody).append(
       ...[
-        original ? textView(original, r.paraphrased || r.sourceLang === 'mixed' ? 'mixed' : from) : null,
+        original ? textView(original, r.paraphrased ? 'plain' : r.sourceLang === 'mixed' ? 'mixed' : from) : null,
         !original && !done ? h('p', { class: 'muted small' }, '읽는 중…') : null,
         !original && done ? h('p', { class: 'muted small' }, '없음') : null,
       ].filter(Boolean)

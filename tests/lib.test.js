@@ -9,6 +9,7 @@ import {
   decodeEntities,
   stripHtml,
   tokenizeEnglish,
+  sentenceAt,
   lemmaCandidates,
 } from '../js/lib/lang.js';
 import { formatClock, parseClock } from '../js/lib/timefmt.js';
@@ -74,6 +75,22 @@ test('tokenizeEnglish: 축약형·하이픈 단어 유지', () => {
     ['I', "don't", 'know', 'well-known', 'guy']
   );
   assert.equal(t.map((x) => x.text).join(''), "I don't know, well-known guy!");
+});
+
+test('sentenceAt: 누른 단어가 든 문장만 (줄바꿈·문장부호 경계, 목록 번호는 떨어진다)', () => {
+  const t = 'Say the words 3 times.\n1. 마늘 garlic\nI like it. Do you? "Yes!" Then 3.5 kg.';
+  const at = (w) => {
+    const i = t.indexOf(w);
+    return sentenceAt(t, i, i + w.length);
+  };
+  assert.equal(at('Say'), 'Say the words 3 times.');
+  assert.equal(at('times'), 'Say the words 3 times.', '줄 끝 문장부호까지');
+  assert.equal(at('garlic'), '마늘 garlic', '한·영 단어장 줄');
+  assert.equal(at('like'), 'I like it.');
+  assert.equal(at('you'), 'Do you?');
+  assert.equal(at('Yes'), '"Yes!"', '따옴표 안 문장');
+  assert.equal(at('kg'), 'Then 3.5 kg.', '소수점은 나누지 않는다');
+  assert.equal(sentenceAt('Hello', 0, 5), 'Hello');
 });
 
 test('formatClock / parseClock', () => {

@@ -2,7 +2,7 @@
 
 import { h, btn, clear, openSheet, toast, errorMessage } from '../ui.js';
 import { geminiEnabled, addWord } from '../store.js';
-import { lemmaCandidates, tokenizeEnglish } from '../lib/lang.js';
+import { lemmaCandidates, tokenizeEnglish, sentenceAt } from '../lib/lang.js';
 import { freeDictionary, aiWordInContext } from '../services/dictionary.js';
 import { wordMeanings } from '../services/translate.js';
 import { speak, playAudio } from '../speech.js';
@@ -15,27 +15,43 @@ async function findInFreeDictionary(word, signal) {
   return null;
 }
 
-/** 영어 문장을 단어마다 누를 수 있게 만든다. 누르면 단어 시트가 열린다 */
-export function tappableEnglish(text, { source = '', tag = 'span', cls = '' } = {}) {
-  const el = h(tag, { class: `tappable ${cls}`.trim(), lang: 'en' });
-  const lines = String(text).split('\n');
-  lines.forEach((line, i) => {
+/**
+ * 영어 문장을 단어마다 누를 수 있게 만든다. 누르면 단어 시트가 열린다.
+ * lang: 글 전체의 언어 ('en'이 아니면 — 한국어 글이나 한·영이 섞인 글(null) — 영어 단어 버튼에만 lang="en")
+ * sentence: 긴 글이면 글 전체 대신 누른 단어가 든 문장만 문맥으로 쓴다
+ */
+export function tappableEnglish(text, { source = '', tag = 'span', cls = '', lang = 'en', sentence = false } = {}) {
+  const all = String(text);
+  const el = h(tag, { class: `tappable ${cls}`.trim(), lang });
+  let at = 0;
+  all.split('\n').forEach((line, i) => {
     if (i) el.append(h('br'));
     for (const tok of tokenizeEnglish(line)) {
-      if (!tok.word) el.append(tok.text);
-      else
-        el.append(
-          h(
-            'button',
-            {
-              type: 'button',
-              class: 'w',
-              onclick: () => openWordSheet(tok.text, { context: text.replace(/\n/g, ' '), source }),
-            },
-            tok.text
-          )
-        );
+      const start = at;
+      at += tok.text.length;
+      if (!tok.word) {
+        el.append(tok.text);
+        continue;
+      }
+      const end = at;
+      el.append(
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'w',
+            lang: lang === 'en' ? null : 'en',
+            onclick: () =>
+              openWordSheet(tok.text, {
+                context: sentence ? sentenceAt(all, start, end) : all.replace(/\n/g, ' '),
+                source,
+              }),
+          },
+          tok.text
+        )
+      );
     }
+    at += 1; // 줄바꿈
   });
   return el;
 }
